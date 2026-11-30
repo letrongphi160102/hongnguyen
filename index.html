@@ -8,7 +8,7 @@
   <!-- Elegant serif and script fonts exclusively for in-world 3D canvas textures -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,500;0,700;1,500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,500;0,700;0,800;0,900;1,500;1,700;1,800&display=swap" rel="stylesheet" />
 
   <style>
     * {
@@ -1303,47 +1303,48 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        ctx.font = '700 84px "Great Vibes", "Brush Script MT", Georgia, serif';
-        const scriptGrad = ctx.createLinearGradient(220, 1000, 800, 1085);
-        scriptGrad.addColorStop(0, '#964538');
-        scriptGrad.addColorStop(0.5, '#ba664e');
-        scriptGrad.addColorStop(1, '#8a3d36');
-        ctx.shadowColor = 'rgba(110, 52, 38, 0.24)';
-        ctx.shadowBlur = 7;
+        // Clear, high-contrast bold heading
+        ctx.font = 'italic 800 66px "Playfair Display", Georgia, serif';
+        const scriptGrad = ctx.createLinearGradient(180, 1005, 840, 1085);
+        scriptGrad.addColorStop(0, '#5a1524');
+        scriptGrad.addColorStop(0.5, '#7e2034');
+        scriptGrad.addColorStop(1, '#521220');
+        ctx.shadowColor = 'rgba(42, 12, 18, 0.22)';
+        ctx.shadowBlur = 4;
         ctx.shadowOffsetY = 2;
         ctx.fillStyle = scriptGrad;
-        ctx.fillText('Happy 16th Birthday,', w / 2, 1048);
         ctx.lineWidth = 2.6;
-        ctx.strokeStyle = 'rgba(138, 61, 54, 0.72)';
-        ctx.strokeText('Happy 16th Birthday,', w / 2, 1048);
+        ctx.strokeStyle = '#47101c';
+        ctx.strokeText('Happy 16th Birthday,', w / 2, 1046);
+        ctx.fillText('Happy 16th Birthday,', w / 2, 1046);
 
-        ctx.font = '900 88px "Playfair Display", Georgia, serif';
-        const nameGrad = ctx.createLinearGradient(200, 1110, 820, 1205);
-        nameGrad.addColorStop(0, '#66242c');
-        nameGrad.addColorStop(0.45, '#a65c34');
-        nameGrad.addColorStop(0.75, '#8c3b38');
-        nameGrad.addColorStop(1, '#5e202a');
+        // Extra-bold focal name for maximum clarity at any viewing distance
+        ctx.font = '900 94px "Playfair Display", Georgia, serif';
+        const nameGrad = ctx.createLinearGradient(160, 1105, 860, 1205);
+        nameGrad.addColorStop(0, '#380d17');
+        nameGrad.addColorStop(0.5, '#611928');
+        nameGrad.addColorStop(1, '#340b14');
         ctx.fillStyle = nameGrad;
-        ctx.fillText('Hong Nguyen', w / 2, 1152);
-        ctx.lineWidth = 2.4;
-        ctx.strokeStyle = 'rgba(94, 32, 42, 0.65)';
-        ctx.strokeText('Hong Nguyen', w / 2, 1152);
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = '#2c0911';
+        ctx.strokeText('Hong Nguyen', w / 2, 1146);
+        ctx.fillText('Hong Nguyen', w / 2, 1146);
 
-        // Bold celebration date right below the name
-        ctx.font = '700 48px "Playfair Display", Georgia, serif';
-        ctx.fillStyle = '#9c563a';
-        ctx.shadowBlur = 4;
-        ctx.fillText('05/12/2026', w / 2, 1232);
-        ctx.lineWidth = 1.4;
-        ctx.strokeStyle = 'rgba(128, 66, 44, 0.55)';
-        ctx.strokeText('05/12/2026', w / 2, 1232);
+        // Bold, crisp celebration date right below the name
+        ctx.font = '800 54px "Playfair Display", Georgia, serif';
+        ctx.fillStyle = '#5c241e';
+        ctx.shadowBlur = 3;
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = '#451813';
+        ctx.strokeText('05/12/2026', w / 2, 1230);
+        ctx.fillText('05/12/2026', w / 2, 1230);
 
         ctx.shadowBlur = 0;
-        ctx.strokeStyle = 'rgba(198, 138, 98, 0.75)';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(150, 92, 62, 0.85)';
+        ctx.lineWidth = 3.0;
         ctx.beginPath();
-        ctx.moveTo(w / 2 - 135, 1280);
-        ctx.quadraticCurveTo(w / 2, 1296, w / 2 + 135, 1280);
+        ctx.moveTo(w / 2 - 145, 1280);
+        ctx.quadraticCurveTo(w / 2, 1296, w / 2 + 145, 1280);
         ctx.stroke();
         ctx.restore();
       }
@@ -2654,53 +2655,8 @@
         fairyLightMats.push(tmpObj.matrix.clone());
       }
 
-      // 3 draped catenary strands of realistic amber-glass Edison globe bulbs
-      const strandConfigs = [
-        { yOff: 0.05, sag: 0.42, zOff: -0.18, bulbs: 9 },
-        { yOff: -0.22, sag: 0.64, zOff: 0.0, bulbs: 10 },
-        { yOff: -0.45, sag: 0.85, zOff: 0.18, bulbs: 9 }
-      ];
-
-      strandConfigs.forEach((scfg) => {
-        const spanHalf = archHalfW - 0.38;
-        const startY = archStraightH + 1.42 + scfg.yOff;
-        const wirePts = [];
-        for (let s = 0; s <= 16; s++) {
-          const u = s / 16;
-          const x = THREE.MathUtils.lerp(-spanHalf, spanHalf, u);
-          const sagAmt = Math.sin(u * Math.PI) * scfg.sag;
-          wirePts.push(new THREE.Vector3(x, startY - sagAmt, zPos + scfg.zOff));
-        }
-        const wireCurve = new THREE.CatmullRomCurve3(wirePts);
-        scene.add(new THREE.Mesh(new THREE.TubeGeometry(wireCurve, 18, 0.009, 4, false), wireMat));
-
-        for (let b = 1; b <= scfg.bulbs; b++) {
-          const u = b / (scfg.bulbs + 1);
-          const pt = wireCurve.getPoint(u);
-
-          // Brass socket cap
-          tmpObj.position.set(pt.x, pt.y - 0.03, pt.z);
-          tmpObj.rotation.set(0, 0, 0);
-          tmpObj.scale.set(1, 1, 1);
-          tmpObj.updateMatrix();
-          edisonCapMats.push(tmpObj.matrix.clone());
-
-          // Translucent amber glass globe
-          tmpObj.position.set(pt.x, pt.y - 0.105, pt.z);
-          tmpObj.updateMatrix();
-          edisonGlassMats.push(tmpObj.matrix.clone());
-
-          // Inner warm tungsten filament
-          tmpObj.position.set(pt.x, pt.y - 0.102, pt.z);
-          tmpObj.updateMatrix();
-          edisonFilMats.push(tmpObj.matrix.clone());
-
-          // Soft halo on alternate bulbs (batched into 1 single Points draw call)
-          if ((b + aIdx) % 2 === 0) {
-            bulbHaloPositions.push(pt.x, pt.y - 0.105, pt.z);
-          }
-        }
-      });
+      // Hanging catenary string lights across the entrance arches have been removed
+      // to keep the floral entrance archway clean and unobstructed.
     });
 
     // Two wide, efficient warm overhead arch PointLights covering all 5 floral arches smoothly
@@ -3562,8 +3518,8 @@
     plazaFrontLeftLight.position.set(tableX - 3.1, 4.1, tableZ + 2.5);
     scene.add(plazaFrontLeftLight);
 
-    const plazaFrontRightLight = new THREE.PointLight(0xffe8c8, 19.5, 24, 1.2);
-    plazaFrontRightLight.position.set(tableX + 3.5, 3.8, tableZ + 2.0);
+    const plazaFrontRightLight = new THREE.PointLight(0xffe8c8, 17.5, 24, 1.2);
+    plazaFrontRightLight.position.set(tableX + 2.6, 3.9, tableZ + 2.2);
     scene.add(plazaFrontRightLight);
 
     const plazaBackLight = new THREE.PointLight(0xffe9c8, 22.0, 24, 1.2);
@@ -5043,19 +4999,16 @@
       }
     }
 
-    // Photo & Calligraphy Board Plane (uses WebGL CanvasTexture on http/https and CSS3D fallback on file://)
+    // Photo & Calligraphy Board Plane (uses glare-free MeshBasicMaterial so lighting never washes out the image or text)
     const photoBoardTex = createPhotoBoardTexture((fallbackImg) => {
       enableCssPhotoFallback(fallbackImg);
     });
     const photoMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(boardW, boardH),
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshBasicMaterial({
         map: photoBoardTex,
-        emissiveMap: photoBoardTex,
-        emissive: new THREE.Color(0xffffff),
-        emissiveIntensity: 0.48,
-        roughness: 0.45,
-        metalness: 0.02
+        color: 0xf4efe8,
+        fog: true
       })
     );
     photoMesh.position.z = 0.028;
