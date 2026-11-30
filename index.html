@@ -209,11 +209,13 @@
     /* =========================================================================
        0. MOBILE & HIGH-REFRESH PERFORMANCE PROFILING
        ========================================================================= */
+    const isCoarsePointer =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
     const isMobile =
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
-      (navigator.maxTouchPoints > 1 && window.innerWidth < 1024);
-    const mobileDensity = isMobile ? 0.65 : 1.0;
-    const texAnisotropy = isMobile ? 2 : 4;
+      (isCoarsePointer && Math.min(window.innerWidth, window.innerHeight) < 900);
+    const mobileDensity = isMobile ? 0.85 : 1.0;
+    let texAnisotropy = isMobile ? 4 : 8;
 
     /* =========================================================================
        1. DETERMINISTIC PRNG & PROCEDURAL PBR TEXTURE SYNTHESIS
@@ -235,7 +237,7 @@
      * Generates velvety dark twilight garden grass textures with mossy soil depth and varied blades.
      */
     function createGrassTextures() {
-      const size = isMobile ? 256 : 512;
+      const size = 512;
       const diffC = document.createElement('canvas');
       const bumpC = document.createElement('canvas');
       diffC.width = bumpC.width = size;
@@ -249,7 +251,7 @@
       bCtx.fillRect(0, 0, size, size);
 
       // Subtle natural mossy & earthy soil mottling under the grass canopy
-      const mottleCount = isMobile ? 60 : 120;
+      const mottleCount = isMobile ? 90 : 120;
       for (let m = 0; m < mottleCount; m++) {
         const mx = rand() * size;
         const my = rand() * size;
@@ -264,7 +266,7 @@
       }
 
       const greens = ['#22381f', '#2d4b26', '#182916', '#385c2c', '#264021', '#426834', '#1d3219'];
-      const bladeCount = isMobile ? 2600 : 8800;
+      const bladeCount = isMobile ? 5600 : 8800;
       const scaleF = size / 512;
       for (let i = 0; i < bladeCount; i++) {
         const x = rand() * size;
@@ -292,6 +294,7 @@
       map.wrapS = map.wrapT = bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
       map.repeat.set(24, 24);
       bumpMap.repeat.set(24, 24);
+      map.anisotropy = bumpMap.anisotropy = texAnisotropy;
       map.colorSpace = THREE.SRGBColorSpace;
       return { map, bumpMap };
     }
@@ -817,6 +820,7 @@
       map.wrapS = map.wrapT = bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
       map.repeat.set(2, 4);
       bumpMap.repeat.set(2, 4);
+      map.anisotropy = bumpMap.anisotropy = texAnisotropy;
       map.colorSpace = THREE.SRGBColorSpace;
       return { map, bumpMap };
     }
@@ -825,7 +829,7 @@
      * Generates fine warm pebble-gravel diffuse and bump textures for the garden pathway.
      */
     function createGravelTextures() {
-      const size = isMobile ? 256 : 512;
+      const size = 512;
       const diffC = document.createElement('canvas');
       const bumpC = document.createElement('canvas');
       diffC.width = bumpC.width = size;
@@ -839,7 +843,7 @@
       bCtx.fillRect(0, 0, size, size);
 
       const pebbles = ['#78675f', '#665752', '#8c7a70', '#4f433f', '#9c8a7e', '#6f5f57', '#827167'];
-      const pebbleCount = isMobile ? 2200 : 6800;
+      const pebbleCount = isMobile ? 4600 : 6800;
       const scaleF = size / 512;
       for (let i = 0; i < pebbleCount; i++) {
         const x = rand() * size;
@@ -865,6 +869,7 @@
       map.wrapS = map.wrapT = bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
       map.repeat.set(2, 16);
       bumpMap.repeat.set(2, 16);
+      map.anisotropy = bumpMap.anisotropy = texAnisotropy;
       map.colorSpace = THREE.SRGBColorSpace;
       return { map, bumpMap };
     }
@@ -922,6 +927,7 @@
       map.wrapS = map.wrapT = bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
       map.repeat.set(5, 5);
       bumpMap.repeat.set(5, 5);
+      map.anisotropy = bumpMap.anisotropy = texAnisotropy;
       map.colorSpace = THREE.SRGBColorSpace;
       return { map, bumpMap };
     }
@@ -968,6 +974,7 @@
       const map = new THREE.CanvasTexture(diffC);
       const bumpMap = new THREE.CanvasTexture(bumpC);
       map.wrapS = bumpMap.wrapS = THREE.RepeatWrapping;
+      map.anisotropy = bumpMap.anisotropy = texAnisotropy;
       map.colorSpace = THREE.SRGBColorSpace;
       return { map, bumpMap };
     }
@@ -1486,7 +1493,7 @@
      * for the giant seated teddy bears.
      */
     function createPlushFurTextures(baseHex, lightHex, darkHex, seedOffset = 1) {
-      const size = isMobile ? 256 : 512;
+      const size = 512;
       const diffC = document.createElement('canvas');
       const bumpC = document.createElement('canvas');
       const roughC = document.createElement('canvas');
@@ -1507,7 +1514,7 @@
       rCtx.fillRect(0, 0, size, size);
 
       // Soft plush mottling under-layer for natural fleece depth
-      const mottleN = isMobile ? 80 : 180;
+      const mottleN = isMobile ? 130 : 180;
       for (let i = 0; i < mottleN; i++) {
         const x = rFur() * size;
         const y = rFur() * size;
@@ -1524,7 +1531,7 @@
       dCtx.globalAlpha = 1.0;
 
       // Dense layered short plush micro-fur strokes
-      const furStrokes = isMobile ? 2600 : 7500;
+      const furStrokes = isMobile ? 5200 : 7500;
       for (let i = 0; i < furStrokes; i++) {
         const x = rFur() * size;
         const y = rFur() * size;
@@ -1566,6 +1573,7 @@
       [map, bumpMap, roughnessMap].forEach((t) => {
         t.wrapS = t.wrapT = THREE.RepeatWrapping;
         t.repeat.set(3, 3);
+        t.anisotropy = texAnisotropy;
       });
       map.colorSpace = THREE.SRGBColorSpace;
       return { map, bumpMap, roughnessMap };
@@ -1728,7 +1736,7 @@
      */
     function createHydrangeaClusterGeo() {
       const parts = [];
-      const floretCount = isMobile ? 11 : 13;
+      const floretCount = 13;
       const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
       for (let f = 0; f < floretCount; f++) {
@@ -1797,7 +1805,7 @@
      */
     function createFlowerSpikeGeo() {
       const parts = [];
-      const tiers = isMobile ? 5 : 7;
+      const tiers = 7;
       for (let t = 0; t < tiers; t++) {
         const u = t / (tiers - 1);
         const y = 0.28 + u * 0.68;
@@ -2204,16 +2212,17 @@
     // Direct hardware-MSAA rendering without multi-pass bloom eliminates both
     // post-processing latency/lag and bright single-pixel "firefly" speckle artifacts.
     const nativeDpr = window.devicePixelRatio || 1;
-    const maxDpr = isMobile ? Math.min(nativeDpr, 1.2) : Math.min(nativeDpr, 1.5);
-    const minDpr = isMobile ? 0.82 : 1.0;
+    const maxDpr = isMobile ? Math.min(nativeDpr, 1.75) : Math.min(nativeDpr, 2.0);
+    const minDpr = isMobile ? Math.min(maxDpr, 1.15) : Math.min(maxDpr, 1.25);
     let currentDpr = maxDpr;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isMobile || nativeDpr < 2.2,
+      antialias: true,
       powerPreference: 'high-performance',
-      precision: isMobile ? 'mediump' : 'highp',
+      precision: 'highp',
       stencil: false
     });
+    texAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), isMobile ? 4 : 8);
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = false;
@@ -3563,24 +3572,16 @@
 
     // Soft matte-diffused fine-linen/velvet tablecloth skirt & top (eliminates mirror-like glare)
     const satinTex = createSatinClothTextures();
-    const clothMat = isMobile
-      ? new THREE.MeshStandardMaterial({
-          map: satinTex.map,
-          bumpMap: satinTex.bumpMap,
-          bumpScale: 0.032,
-          roughness: 0.88,
-          metalness: 0.0
-        })
-      : new THREE.MeshPhysicalMaterial({
-          map: satinTex.map,
-          bumpMap: satinTex.bumpMap,
-          bumpScale: 0.032,
-          roughness: 0.86,
-          metalness: 0.0,
-          specularIntensity: 0.22,
-          envMapIntensity: 0.35,
-          clearcoat: 0.0
-        });
+    const clothMat = new THREE.MeshPhysicalMaterial({
+      map: satinTex.map,
+      bumpMap: satinTex.bumpMap,
+      bumpScale: 0.032,
+      roughness: 0.86,
+      metalness: 0.0,
+      specularIntensity: 0.22,
+      envMapIntensity: 0.35,
+      clearcoat: 0.0
+    });
 
     // Sculpted table drape skirt with natural rounded corners
     const clothBody = new THREE.Mesh(
@@ -3591,16 +3592,14 @@
     tableGroup.add(clothBody);
 
     // Matte-diffused fine-linen ivory tabletop surface (prevents center glare hotspot)
-    const clothTopMat = isMobile
-      ? new THREE.MeshStandardMaterial({ color: 0xf7efe4, roughness: 0.88, metalness: 0.0 })
-      : new THREE.MeshPhysicalMaterial({
-          color: 0xf7efe4,
-          roughness: 0.86,
-          metalness: 0.0,
-          specularIntensity: 0.22,
-          envMapIntensity: 0.35,
-          clearcoat: 0.0
-        });
+    const clothTopMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf7efe4,
+      roughness: 0.86,
+      metalness: 0.0,
+      specularIntensity: 0.22,
+      envMapIntensity: 0.35,
+      clearcoat: 0.0
+    });
     const tableTop = new THREE.Mesh(
       new THREE.BoxGeometry(tableW + 0.04, 0.04, tableD + 0.04),
       clothTopMat
@@ -3609,16 +3608,14 @@
     tableGroup.add(tableTop);
 
     // Blush-rose matte velvet table runner lengthwise + draped ends with gold tassels
-    const runnerMat = isMobile
-      ? new THREE.MeshStandardMaterial({ color: 0x9b3650, roughness: 0.88, metalness: 0.0 })
-      : new THREE.MeshPhysicalMaterial({
-          color: 0x9b3650,
-          roughness: 0.86,
-          metalness: 0.0,
-          specularIntensity: 0.22,
-          envMapIntensity: 0.35,
-          clearcoat: 0.0
-        });
+    const runnerMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9b3650,
+      roughness: 0.86,
+      metalness: 0.0,
+      specularIntensity: 0.22,
+      envMapIntensity: 0.35,
+      clearcoat: 0.0
+    });
     const runnerTop = new THREE.Mesh(
       new THREE.BoxGeometry(tableW + 0.06, 0.012, 0.52),
       runnerMat
@@ -3720,27 +3717,23 @@
     const mergedBerryLeaves = [];
 
     tierConfigs.forEach((tc, idx) => {
-      const frostMat = isMobile
-        ? new THREE.MeshStandardMaterial({ color: tc.col, roughness: 0.72, metalness: 0.0 })
-        : new THREE.MeshPhysicalMaterial({
-            color: tc.col,
-            roughness: 0.68,
-            metalness: 0.0,
-            specularIntensity: 0.28
-          });
+      const frostMat = new THREE.MeshPhysicalMaterial({
+        color: tc.col,
+        roughness: 0.68,
+        metalness: 0.0,
+        specularIntensity: 0.28
+      });
       const tier = new THREE.Mesh(new THREE.CylinderGeometry(tc.r, tc.r * 1.01, tc.h, 28), frostMat);
       tier.position.y = tc.y + tc.h / 2;
       cakeGroup.add(tier);
 
       // Soft satin-sheen pink ganache glaze cap + merged rounded drip beads (1 draw call per tier)
-      const glazeMat = isMobile
-        ? new THREE.MeshStandardMaterial({ color: tc.drip, roughness: 0.56, metalness: 0.02 })
-        : new THREE.MeshPhysicalMaterial({
-            color: tc.drip,
-            roughness: 0.52,
-            metalness: 0.02,
-            specularIntensity: 0.32
-          });
+      const glazeMat = new THREE.MeshPhysicalMaterial({
+        color: tc.drip,
+        roughness: 0.52,
+        metalness: 0.02,
+        specularIntensity: 0.32
+      });
       const tierDrips = [];
       const glazeCap = new THREE.CylinderGeometry(tc.r + 0.004, tc.r + 0.004, 0.022, 28);
       glazeCap.translate(0, tc.y + tc.h + 0.004, 0);
@@ -4537,26 +4530,17 @@
 
     // --- THREE LARGE, CUTE, ULTRA-REALISTIC PLUSH TEDDY BEARS SITTING BEHIND THE TABLE ---
     const creamPlushTex = createPlushFurTextures('#f8eedf', '#fffaf2', '#e5d4be', 99);
-    const creamPlushMat = isMobile
-      ? new THREE.MeshStandardMaterial({
-          map: creamPlushTex.map,
-          bumpMap: creamPlushTex.bumpMap,
-          bumpScale: 0.018,
-          roughnessMap: creamPlushTex.roughnessMap,
-          roughness: 0.92,
-          metalness: 0.0
-        })
-      : new THREE.MeshPhysicalMaterial({
-          map: creamPlushTex.map,
-          bumpMap: creamPlushTex.bumpMap,
-          bumpScale: 0.018,
-          roughnessMap: creamPlushTex.roughnessMap,
-          roughness: 0.92,
-          metalness: 0.0,
-          sheen: 1.0,
-          sheenRoughness: 0.56,
-          sheenColor: new THREE.Color(0xfffaf0)
-        });
+    const creamPlushMat = new THREE.MeshPhysicalMaterial({
+      map: creamPlushTex.map,
+      bumpMap: creamPlushTex.bumpMap,
+      bumpScale: 0.018,
+      roughnessMap: creamPlushTex.roughnessMap,
+      roughness: 0.92,
+      metalness: 0.0,
+      sheen: 1.0,
+      sheenRoughness: 0.56,
+      sheenColor: new THREE.Color(0xfffaf0)
+    });
     const bearNoseMat = new THREE.MeshStandardMaterial({
       color: 0x361e16,
       roughness: 0.34,
@@ -4588,46 +4572,29 @@
       const bear = new THREE.Group();
 
       const furTex = createPlushFurTextures(furHex, furLightHex, furDarkHex, seed);
-      const furMat = isMobile
-        ? new THREE.MeshStandardMaterial({
-            map: furTex.map,
-            bumpMap: furTex.bumpMap,
-            bumpScale: 0.024,
-            roughnessMap: furTex.roughnessMap,
-            roughness: 0.94,
-            metalness: 0.0
-          })
-        : new THREE.MeshPhysicalMaterial({
-            map: furTex.map,
-            bumpMap: furTex.bumpMap,
-            bumpScale: 0.024,
-            roughnessMap: furTex.roughnessMap,
-            roughness: 0.94,
-            metalness: 0.0,
-            sheen: 1.0,
-            sheenRoughness: 0.58,
-            sheenColor: new THREE.Color(sheenHex)
-          });
+      const furMat = new THREE.MeshPhysicalMaterial({
+        map: furTex.map,
+        bumpMap: furTex.bumpMap,
+        bumpScale: 0.024,
+        roughnessMap: furTex.roughnessMap,
+        roughness: 0.94,
+        metalness: 0.0,
+        sheen: 1.0,
+        sheenRoughness: 0.58,
+        sheenColor: new THREE.Color(sheenHex)
+      });
 
       const innerEarMat = innerEarHex
-        ? isMobile
-          ? new THREE.MeshStandardMaterial({
-              map: creamPlushTex.map,
-              bumpMap: creamPlushTex.bumpMap,
-              bumpScale: 0.014,
-              color: new THREE.Color(innerEarHex),
-              roughness: 0.92
-            })
-          : new THREE.MeshPhysicalMaterial({
-              map: creamPlushTex.map,
-              bumpMap: creamPlushTex.bumpMap,
-              bumpScale: 0.014,
-              color: new THREE.Color(innerEarHex),
-              roughness: 0.92,
-              sheen: 0.85,
-              sheenRoughness: 0.6,
-              sheenColor: new THREE.Color(0xfff6fa)
-            })
+        ? new THREE.MeshPhysicalMaterial({
+            map: creamPlushTex.map,
+            bumpMap: creamPlushTex.bumpMap,
+            bumpScale: 0.014,
+            color: new THREE.Color(innerEarHex),
+            roughness: 0.92,
+            sheen: 0.85,
+            sheenRoughness: 0.6,
+            sheenColor: new THREE.Color(0xfff6fa)
+          })
         : creamPlushMat;
 
       const ribbonMat = new THREE.MeshStandardMaterial({
@@ -5921,15 +5888,17 @@
       m.matrixAutoUpdate = false;
     });
 
-    // Zero-UI adaptive DPR governor to prevent mobile GPU thermal overload or stuttering
+    // Zero-UI adaptive DPR governor to prevent genuine thermal lag without ever penalizing 60Hz displays
     let perfFrames = 0;
     let perfAccumMs = 0;
     let lastRafTime = performance.now();
+    let perfWarmupUntil = performance.now() + 2500;
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
         clock.getDelta();
         lastRafTime = performance.now();
+        perfWarmupUntil = lastRafTime + 1200;
         perfFrames = 0;
         perfAccumMs = 0;
       }
@@ -5943,17 +5912,18 @@
       const frameMs = nowMs - lastRafTime;
       lastRafTime = nowMs;
 
-      // Adaptive resolution scaling on mobile/high-refresh displays (never overloads GPU)
-      if (frameMs > 2 && frameMs < 120) {
+      // Only gently adjust DPR after startup network/font warmup if sustained frame time exceeds 28ms (<35fps),
+      // and recover back to full maxDpr whenever frame times settle below 20ms (safe on 60Hz, 90Hz & 120Hz screens).
+      if (nowMs > perfWarmupUntil && frameMs > 2 && frameMs < 120) {
         perfFrames++;
         perfAccumMs += frameMs;
-        if (perfFrames >= 45) {
+        if (perfFrames >= 60) {
           const avgMs = perfAccumMs / perfFrames;
           let nextDpr = currentDpr;
-          if (avgMs > 16.2 && currentDpr > minDpr) {
+          if (avgMs > 28.0 && currentDpr > minDpr) {
             nextDpr = Math.max(minDpr, +(currentDpr - 0.1).toFixed(2));
-          } else if (avgMs < 10.2 && currentDpr < maxDpr) {
-            nextDpr = Math.min(maxDpr, +(currentDpr + 0.05).toFixed(2));
+          } else if (avgMs < 20.0 && currentDpr < maxDpr) {
+            nextDpr = Math.min(maxDpr, +(currentDpr + 0.08).toFixed(2));
           }
           if (nextDpr !== currentDpr) {
             currentDpr = nextDpr;
