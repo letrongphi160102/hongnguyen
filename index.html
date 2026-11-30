@@ -1169,17 +1169,19 @@
     }
 
     /**
-     * Generates the high-resolution Photo Board canvas texture displaying `hongnguyen.png`
-     * along with "Happy 16th Birthday, Hong Nguyen."
+     * Generates the Ultra-HD 2048x2720 Photo Board matte & typography canvas texture
+     * and loads `hongnguyen.png` at full native resolution for the dedicated WebGL photo plane
+     * (or falls back to CSS3D on local `file://` origins).
      */
-    function createPhotoBoardTexture(onFallbackImage) {
-      const w = 1024, h = 1360;
+    function createPhotoBoardTexture(onWebGLImage, onFallbackImage) {
+      const logicalW = 1024, logicalH = 1360;
+      const dprScale = 2; // Ultra-HD 2048x2720 (4x pixel density)
       const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
+      c.width = logicalW * dprScale;
+      c.height = logicalH * dprScale;
       const ctx = c.getContext('2d');
-
-      let loadedImg = null;
+      const w = logicalW;
+      const h = logicalH;
 
       function isImageUntainted(img) {
         try {
@@ -1196,29 +1198,33 @@
       }
 
       function drawBoard() {
+        ctx.save();
+        ctx.setTransform(dprScale, 0, 0, dprScale, 0, 0);
+
+        // Softened warm ivory matte tones tuned for toneMapped: false so it looks natural in twilight
         const bgGrad = ctx.createLinearGradient(0, 0, w, h);
-        bgGrad.addColorStop(0, '#fdf7ee');
-        bgGrad.addColorStop(0.5, '#f8efe2');
-        bgGrad.addColorStop(1, '#f3e4d3');
+        bgGrad.addColorStop(0, '#f6efe4');
+        bgGrad.addColorStop(0.5, '#f0e6d6');
+        bgGrad.addColorStop(1, '#eadbc8');
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, w, h);
 
-        ctx.fillStyle = 'rgba(165, 130, 100, 0.035)';
+        ctx.fillStyle = 'rgba(155, 120, 92, 0.035)';
         for (let y = 0; y < h; y += 6) {
           ctx.fillRect(0, y, w, 1);
         }
 
-        ctx.strokeStyle = '#c89268';
+        ctx.strokeStyle = '#c48c62';
         ctx.lineWidth = 8;
         ctx.strokeRect(28, 28, w - 56, h - 56);
-        ctx.strokeStyle = '#e0b88f';
+        ctx.strokeStyle = '#d9b086';
         ctx.lineWidth = 2.5;
         ctx.strokeRect(44, 44, w - 88, h - 88);
 
         const corners = [
           [44, 44], [w - 44, 44], [44, h - 44], [w - 44, h - 44]
         ];
-        ctx.fillStyle = '#c88c66';
+        ctx.fillStyle = '#c48860';
         corners.forEach(([cx, cy]) => {
           ctx.beginPath();
           ctx.arc(cx, cy, 8, 0, Math.PI * 2);
@@ -1234,54 +1240,33 @@
         ctx.shadowColor = 'rgba(65, 38, 26, 0.25)';
         ctx.shadowBlur = 24;
         ctx.shadowOffsetY = 10;
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#faf6f0';
         ctx.fillRect(boxX - 16, boxY - 16, boxW + 32, boxH + 32);
         ctx.restore();
 
-        ctx.strokeStyle = '#d3a273';
+        ctx.strokeStyle = '#cf9d6e';
         ctx.lineWidth = 4;
         ctx.strokeRect(boxX - 16, boxY - 16, boxW + 32, boxH + 32);
 
+        // Dark archival backing inside the window (covered by the dedicated full-res photo plane)
         ctx.save();
         ctx.beginPath();
         ctx.rect(boxX, boxY, boxW, boxH);
         ctx.clip();
 
-        ctx.fillStyle = '#241e22';
+        const phGrad = ctx.createRadialGradient(
+          boxX + boxW * 0.5, boxY + boxH * 0.45, 40,
+          boxX + boxW * 0.5, boxY + boxH * 0.5, boxW * 0.65
+        );
+        phGrad.addColorStop(0, '#5a3a43');
+        phGrad.addColorStop(0.6, '#2f222b');
+        phGrad.addColorStop(1, '#1a141a');
+        ctx.fillStyle = phGrad;
         ctx.fillRect(boxX, boxY, boxW, boxH);
-
-        if (loadedImg && loadedImg.naturalWidth > 0 && loadedImg.naturalHeight > 0) {
-          const imgRatio = loadedImg.naturalWidth / loadedImg.naturalHeight;
-          const boxRatio = boxW / boxH;
-          let dw = boxW, dh = boxH, dx = boxX, dy = boxY;
-          // Fill the archival gallery frame cleanly without dark letterbox bars
-          if (imgRatio > boxRatio) {
-            dh = boxH;
-            dw = boxH * imgRatio;
-            dx = boxX + (boxW - dw) * 0.5;
-            dy = boxY;
-          } else {
-            dw = boxW;
-            dh = boxW / imgRatio;
-            dx = boxX;
-            dy = boxY + (boxH - dh) * 0.38;
-          }
-          ctx.drawImage(loadedImg, dx, dy, dw, dh);
-        } else {
-          const phGrad = ctx.createRadialGradient(
-            boxX + boxW * 0.5, boxY + boxH * 0.45, 40,
-            boxX + boxW * 0.5, boxY + boxH * 0.5, boxW * 0.65
-          );
-          phGrad.addColorStop(0, '#5a3a43');
-          phGrad.addColorStop(0.6, '#2f222b');
-          phGrad.addColorStop(1, '#1a141a');
-          ctx.fillStyle = phGrad;
-          ctx.fillRect(boxX, boxY, boxW, boxH);
-        }
         ctx.restore();
 
         const divY = 982;
-        ctx.strokeStyle = '#cf9670';
+        ctx.strokeStyle = '#c88e68';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.moveTo(180, divY);
@@ -1290,7 +1275,7 @@
         ctx.lineTo(w - 180, divY);
         ctx.stroke();
 
-        ctx.fillStyle = '#d39368';
+        ctx.fillStyle = '#cc8b60';
         ctx.beginPath();
         ctx.moveTo(w / 2, divY - 12);
         ctx.lineTo(w / 2 + 12, divY);
@@ -1303,7 +1288,7 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        // Clear, high-contrast bold heading
+        // Clear, high-contrast bold heading (no periods)
         ctx.font = 'italic 800 66px "Playfair Display", Georgia, serif';
         const scriptGrad = ctx.createLinearGradient(180, 1005, 840, 1085);
         scriptGrad.addColorStop(0, '#5a1524');
@@ -1347,14 +1332,21 @@
         ctx.quadraticCurveTo(w / 2, 1296, w / 2 + 145, 1280);
         ctx.stroke();
         ctx.restore();
+
+        ctx.restore();
       }
 
       drawBoard();
       const texture = new THREE.CanvasTexture(c);
       texture.colorSpace = THREE.SRGBColorSpace;
-      texture.anisotropy = texAnisotropy;
+      texture.wrapS = THREE.ClampToEdgeWrapping;
+      texture.wrapT = THREE.ClampToEdgeWrapping;
+      texture.generateMipmaps = true;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-      // Try loading `hongnguyen.png` safely without ever tainting the board canvas
+      // Load `hongnguyen.png` at 100% native resolution for the dedicated WebGL photo plane
       const candidateSrcs = [
         'hongnguyen.png',
         './hongnguyen.png',
@@ -1373,38 +1365,44 @@
         if (useCors) img.crossOrigin = 'anonymous';
 
         img.onload = () => {
-          if (isImageUntainted(img)) {
-            loadedImg = img;
-            drawBoard();
-            texture.needsUpdate = true;
+          if (window.location.protocol !== 'file:' && isImageUntainted(img)) {
+            if (typeof onWebGLImage === 'function') {
+              onWebGLImage(img);
+            }
           } else if (!useCors && window.location.protocol !== 'file:') {
             // Retry with CORS enabled for remote hosts
             tryLoadCandidate(idx, true);
           } else if (typeof onFallbackImage === 'function') {
-            // Keep main board canvas untainted so text/frame always display cleanly
+            // Local file:// fallback via CSS3DRenderer
             onFallbackImage(img);
           }
         };
 
         img.onerror = () => {
-          if (useCors) {
-            tryLoadCandidate(idx + 1, false);
-          } else {
-            tryLoadCandidate(idx + 1, false);
-          }
+          tryLoadCandidate(idx + 1, false);
         };
 
         img.src = src;
       }
 
-      // Same-origin load without forced CORS works cleanly on localhost, web hosts, and file://
       tryLoadCandidate(0, false);
 
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => {
-          drawBoard();
-          texture.needsUpdate = true;
-        });
+      // Re-render Ultra-HD board typography once Playfair Display finishes loading from CDN
+      const refreshFonts = () => {
+        drawBoard();
+        texture.needsUpdate = true;
+      };
+      if (document.fonts) {
+        if (document.fonts.ready) {
+          document.fonts.ready.then(refreshFonts);
+        }
+        if (typeof document.fonts.load === 'function') {
+          Promise.all([
+            document.fonts.load('italic 800 66px "Playfair Display"'),
+            document.fonts.load('900 94px "Playfair Display"'),
+            document.fonts.load('800 54px "Playfair Display"')
+          ]).then(refreshFonts).catch(() => {});
+        }
       }
 
       return texture;
@@ -2213,7 +2211,7 @@
     // Direct hardware-MSAA rendering without multi-pass bloom eliminates both
     // post-processing latency/lag and bright single-pixel "firefly" speckle artifacts.
     const nativeDpr = window.devicePixelRatio || 1;
-    const maxDpr = isMobile ? Math.min(nativeDpr, 1.75) : Math.min(nativeDpr, 2.0);
+    const maxDpr = Math.min(nativeDpr, 2.0);
     const minDpr = isMobile ? Math.min(maxDpr, 1.15) : Math.min(maxDpr, 1.25);
     let currentDpr = maxDpr;
 
@@ -2223,7 +2221,7 @@
       precision: 'highp',
       stencil: false
     });
-    texAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), isMobile ? 4 : 8);
+    texAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = false;
@@ -4889,8 +4887,48 @@
     const insetH = boardH * (832 / 1360);
     const insetCenterY = boardH * (0.5 - (92 + 832 / 2) / 1360);
     const photoInsetAnchor = new THREE.Object3D();
-    photoInsetAnchor.position.set(0, insetCenterY, 0.030);
+    photoInsetAnchor.position.set(0, insetCenterY, 0.031);
     boardHolder.add(photoInsetAnchor);
+
+    // Dedicated full-resolution native WebGL photo plane (used on HTTP/HTTPS / GitHub Pages)
+    const directPhotoMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      toneMapped: false,
+      fog: false
+    });
+    const directPhotoMesh = new THREE.Mesh(new THREE.PlaneGeometry(insetW, insetH), directPhotoMat);
+    directPhotoMesh.position.set(0, insetCenterY, 0.031); // +0.003 proud of photoMesh to prevent z-fighting
+    directPhotoMesh.visible = false;
+    boardHolder.add(directPhotoMesh);
+
+    function enableWebGLPhotoPlane(imgEl) {
+      const directPhotoTex = new THREE.Texture(imgEl);
+      directPhotoTex.colorSpace = THREE.SRGBColorSpace;
+      directPhotoTex.wrapS = THREE.ClampToEdgeWrapping;
+      directPhotoTex.wrapT = THREE.ClampToEdgeWrapping;
+      directPhotoTex.generateMipmaps = true;
+      directPhotoTex.minFilter = THREE.LinearMipmapLinearFilter;
+      directPhotoTex.magFilter = THREE.LinearFilter;
+      directPhotoTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+      // Exact aspect-ratio "cover" crop UVs matching object-fit: cover & object-position: 50% 38%
+      const imgRatio = imgEl.naturalWidth / imgEl.naturalHeight;
+      const boxRatio = insetW / insetH;
+      if (imgRatio > boxRatio) {
+        const repX = boxRatio / imgRatio;
+        directPhotoTex.repeat.set(repX, 1);
+        directPhotoTex.offset.set((1 - repX) * 0.5, 0);
+      } else {
+        const repY = imgRatio / boxRatio;
+        directPhotoTex.repeat.set(1, repY);
+        directPhotoTex.offset.set(0, (1 - repY) * 0.62);
+      }
+
+      directPhotoTex.needsUpdate = true;
+      directPhotoMat.map = directPhotoTex;
+      directPhotoMat.needsUpdate = true;
+      directPhotoMesh.visible = true;
+    }
 
     // Seamless CSS3D photo fallback for local `file://` folders where browsers block
     // local images from uploading directly into WebGL textures
@@ -4909,6 +4947,7 @@
 
     function enableCssPhotoFallback(imgEl) {
       if (cssRenderer) return;
+      directPhotoMesh.visible = false;
 
       cssRenderer = new CSS3DRenderer();
       cssRenderer.setSize(window.innerWidth, window.innerHeight);
@@ -4993,21 +5032,25 @@
         cssCamera.quaternion.copy(camera.quaternion);
         cssCamera.updateProjectionMatrix();
         cssCamera.updateMatrixWorld(true);
-        cssRenderer.render(cssScene, cssCamera);
-      } else {
-        cssPhotoEl.style.display = 'none';
       }
+      cssRenderer.render(cssScene, cssCamera);
     }
 
-    // Photo & Calligraphy Board Plane (uses glare-free MeshBasicMaterial so lighting never washes out the image or text)
-    const photoBoardTex = createPhotoBoardTexture((fallbackImg) => {
-      enableCssPhotoFallback(fallbackImg);
-    });
+    // Ultra-HD 2048x2720 Photo Board Matte & Typography Plane (toneMapped: false prevents ACES washout)
+    const photoBoardTex = createPhotoBoardTexture(
+      (webglImg) => {
+        enableWebGLPhotoPlane(webglImg);
+      },
+      (fallbackImg) => {
+        enableCssPhotoFallback(fallbackImg);
+      }
+    );
     const photoMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(boardW, boardH),
       new THREE.MeshBasicMaterial({
         map: photoBoardTex,
-        color: 0xf4efe8,
+        color: 0xffffff,
+        toneMapped: false,
         fog: true
       })
     );
@@ -5865,7 +5908,7 @@
       const frameMs = nowMs - lastRafTime;
       lastRafTime = nowMs;
 
-      // Only gently adjust DPR after startup network/font warmup if sustained frame time exceeds 28ms (<35fps),
+      // Only gently adjust DPR after startup network/font warmup if sustained frame time exceeds 30ms (<33fps),
       // and recover back to full maxDpr whenever frame times settle below 20ms (safe on 60Hz, 90Hz & 120Hz screens).
       if (nowMs > perfWarmupUntil && frameMs > 2 && frameMs < 120) {
         perfFrames++;
@@ -5873,7 +5916,7 @@
         if (perfFrames >= 60) {
           const avgMs = perfAccumMs / perfFrames;
           let nextDpr = currentDpr;
-          if (avgMs > 28.0 && currentDpr > minDpr) {
+          if (avgMs > 30.0 && currentDpr > minDpr) {
             nextDpr = Math.max(minDpr, +(currentDpr - 0.1).toFixed(2));
           } else if (avgMs < 20.0 && currentDpr < maxDpr) {
             nextDpr = Math.min(maxDpr, +(currentDpr + 0.08).toFixed(2));
