@@ -3,12 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1320" />
   <title>Enchanted 16th Birthday Garden</title>
+
+  <!-- Start the CDN handshake + Three.js download immediately (parallel to HTML parsing) -->
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" />
 
   <!-- Elegant serif and script fonts exclusively for in-world 3D canvas textures -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,500;0,700;0,800;0,900;1,500;1,700;1,800&display=swap" rel="stylesheet" />
+  <!-- The font stylesheet itself is injected from JS (see FONT_CSS_URL) so it never blocks page start-up -->
 
   <style>
     * {
@@ -35,6 +40,7 @@
       height: 100vh;
       overflow: hidden;
       cursor: grab;
+      contain: layout paint;
     }
 
     #canvas-container:active {
@@ -168,6 +174,21 @@
         -webkit-backdrop-filter: blur(4px);
       }
     }
+
+    /* Opt-in diagnostics overlay (only created when the URL contains ?debug) */
+    #perf-hud {
+      position: fixed;
+      top: 8px;
+      left: 8px;
+      z-index: 50;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: rgba(8, 12, 22, 0.72);
+      color: #ffe9c4;
+      font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre;
+      pointer-events: none;
+    }
   </style>
 
   <!-- Three.js ES Modules Import Map -->
@@ -204,21 +225,113 @@
 
   <script type="module">
     import * as THREE from 'three';
-    import { CSS3DRenderer, CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
 
     /* =========================================================================
-       0. MOBILE & HIGH-REFRESH PERFORMANCE PROFILING
+       OPTIMISATION MAP (what was changed, and where) - scene content is unchanged
+       -------------------------------------------------------------------------
+       0  device profile, quality tier, ?debug / ?quality / A-B switches
+       1  procedural textures (RNG call order untouched -> identical garden layout);
+          web-fonts injected non-blocking, text textures redrawn ONCE when fonts land
+       2  mergeParts(): INDEXED merge (vertex cache re-use, ~2.9x fewer vertex shader runs)
+       2b batchStatic(): static batching + lossless colour merging (hundreds of draw calls -> ~50)
+          buildInstanced(): spatial k-d chunks + manual frustum culling of instanced vegetation
+       3  renderer: tier-based MSAA / anisotropy, resolution ladder, alpha-to-coverage foliage
+       6-10 scene: balloons/strings/candle flames re-built as tiny animated InstancedMeshes
+       12 audio: look-ahead scheduler (no 100-oscillator bursts), parked while the tab is hidden
+       14 finalizeScene(): batching + frozen world matrices (only the character rig is stepped)
+       15 start-up: fonts + photo -> parallel shader compile -> one 1x1 GPU upload pass -> 1st frame
+       16 frame-pacing governor: refresh-aware adaptive resolution, steady 60 fps cap on >75 Hz
+          panels that cannot keep up, exponential probe back-off
        ========================================================================= */
+
+    /* =========================================================================
+       0. DEVICE PROFILE, QUALITY TIER & OPT-IN DIAGNOSTICS
+          ?debug            -> shows an FPS / draw-call / DPR overlay
+          ?quality=low|medium|high -> force a tier (default: auto)
+          A/B switches (to compare visuals / performance against the un-optimised path):
+          ?nobatch          -> skip static batching + colour merging
+          ?nocull           -> skip frustum culling of the instanced chunks
+          ?noa2c            -> plain alpha-test foliage edges (no alpha-to-coverage)
+       ========================================================================= */
+    const params = new URLSearchParams(window.location.search);
+    const DEBUG = params.has('debug');
+    const NO_BATCH = params.has('nobatch');
+    const NO_CULL = params.has('nocull');
+    const NO_A2C = params.has('noa2c');
+    const nativeDpr = window.devicePixelRatio || 1;
     const isCoarsePointer =
       typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
     const isMobile =
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
       (isCoarsePointer && Math.min(window.innerWidth, window.innerHeight) < 900);
     const mobileDensity = isMobile ? 0.85 : 1.0;
-    let texAnisotropy = isMobile ? 4 : 8;
+
+    // Tiered quality (see notes): the tier never changes WHAT is in the scene, only the
+    // starting render resolution / texture-filter budget. The adaptive governor (section 13)
+    // then climbs or falls from there at runtime.
+    const deviceMemGB = navigator.deviceMemory || 0;
+    const logicalCores = navigator.hardwareConcurrency || 4;
+    const QUALITY = (() => {
+      const q = params.get('quality');
+      if (q === 'low' || q === 'medium' || q === 'high') return q;
+      if (!isMobile) return 'high';
+      if ((deviceMemGB && deviceMemGB <= 3) || logicalCores <= 4) return 'low';
+      return 'medium';
+    })();
+    let texAnisotropy = QUALITY === 'high' ? 8 : QUALITY === 'medium' ? 4 : 2;
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    /* Web-fonts are only used inside canvas textures. The stylesheet is injected from JS
+       (non-render-blocking, so the 3D build starts immediately) and the faces are requested as
+       soon as it arrives, in parallel with the CPU-bound scene construction below. That way the
+       22 MB+ board textures are drawn with the real fonts once, instead of being re-drawn and
+       re-uploaded mid-game when the fonts finally land. */
+    const FONT_CSS_URL =
+      'https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,500;0,700;0,800;0,900;1,500;1,700;1,800&display=swap';
+    const FONT_SPECS = [
+      'italic 800 66px "Playfair Display"',
+      '900 94px "Playfair Display"',
+      '800 54px "Playfair Display"',
+      '700 156px "Playfair Display"',
+      '400 162px "Great Vibes"'
+    ];
+    let fontsDone = false;
+    const fontsReady =
+      document.fonts && typeof document.fonts.load === 'function'
+        ? new Promise((resolve) => {
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = FONT_CSS_URL;
+            link.onload = () => resolve();
+            link.onerror = () => resolve();
+            document.head.appendChild(link);
+          })
+            .then(() => Promise.all(FONT_SPECS.map((f) => document.fonts.load(f))))
+            .catch(() => {})
+            .then(() => {
+              fontsDone = true;
+            })
+        : Promise.resolve().then(() => {
+            fontsDone = true;
+          });
+
+    // Start downloading the board photo right away; the real loader (createPhotoBoardTexture)
+    // then finds it in the HTTP/memory cache instead of waiting for the scene build to finish.
+    const photoPrefetch = new Image();
+    photoPrefetch.decoding = 'async';
+    photoPrefetch.src = 'hongnguyen.png';
+
+    const fontRedraws = []; // canvas textures that contain text; redrawn exactly once when fonts settle
+
+    let resolvePhotoReady;
+    const photoReady = new Promise((r) => {
+      resolvePhotoReady = r;
+    });
 
     /* =========================================================================
        1. DETERMINISTIC PRNG & PROCEDURAL PBR TEXTURE SYNTHESIS
+          (RNG call order is preserved exactly, so the garden layout is identical.)
        ========================================================================= */
     function mulberry32(seed) {
       let a = seed >>> 0;
@@ -1056,6 +1169,7 @@
 
     /**
      * Generates a crisp high-res festive "Happy Birthday" banner texture.
+     * The text is (re)drawn exactly once more when the web-fonts settle, see settleFonts().
      */
     function createBannerTexture() {
       const w = 1536, h = 440;
@@ -1159,12 +1273,10 @@
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = texAnisotropy;
 
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => {
-          draw();
-          tex.needsUpdate = true;
-        });
-      }
+      fontRedraws.push(() => {
+        draw();
+        tex.needsUpdate = true;
+      });
       return tex;
     }
 
@@ -1359,23 +1471,36 @@
       ];
 
       function tryLoadCandidate(idx, useCors) {
-        if (idx >= candidateSrcs.length) return;
+        if (idx >= candidateSrcs.length) {
+          resolvePhotoReady();
+          return;
+        }
         const src = candidateSrcs[idx];
         const img = new Image();
         if (useCors) img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
 
         img.onload = () => {
-          if (window.location.protocol !== 'file:' && isImageUntainted(img)) {
-            if (typeof onWebGLImage === 'function') {
-              onWebGLImage(img);
+          const proceed = () => {
+            if (window.location.protocol !== 'file:' && isImageUntainted(img)) {
+              if (typeof onWebGLImage === 'function') {
+                onWebGLImage(img);
+              }
+              resolvePhotoReady();
+            } else if (!useCors && window.location.protocol !== 'file:') {
+              // Retry with CORS enabled for remote hosts
+              tryLoadCandidate(idx, true);
+            } else {
+              // Local file:// fallback via CSS3DRenderer
+              if (typeof onFallbackImage === 'function') {
+                onFallbackImage(img);
+              }
+              resolvePhotoReady();
             }
-          } else if (!useCors && window.location.protocol !== 'file:') {
-            // Retry with CORS enabled for remote hosts
-            tryLoadCandidate(idx, true);
-          } else if (typeof onFallbackImage === 'function') {
-            // Local file:// fallback via CSS3DRenderer
-            onFallbackImage(img);
-          }
+          };
+          // Decode off the main thread first so the first GPU upload never stalls a frame
+          if (typeof img.decode === 'function') img.decode().then(proceed, proceed);
+          else proceed();
         };
 
         img.onerror = () => {
@@ -1387,65 +1512,59 @@
 
       tryLoadCandidate(0, false);
 
-      // Re-render Ultra-HD board typography once Playfair Display finishes loading from CDN
-      const refreshFonts = () => {
+      // Re-render the Ultra-HD board typography ONCE when Playfair Display has loaded
+      fontRedraws.push(() => {
         drawBoard();
         texture.needsUpdate = true;
-      };
-      if (document.fonts) {
-        if (document.fonts.ready) {
-          document.fonts.ready.then(refreshFonts);
-        }
-        if (typeof document.fonts.load === 'function') {
-          Promise.all([
-            document.fonts.load('italic 800 66px "Playfair Display"'),
-            document.fonts.load('900 94px "Playfair Display"'),
-            document.fonts.load('800 54px "Playfair Display"')
-          ]).then(refreshFonts).catch(() => {});
-        }
-      }
+      });
 
       return texture;
     }
 
     /**
-     * Merges an array of BufferGeometries into a single non-indexed BufferGeometry.
+     * Merges an array of BufferGeometries into ONE indexed BufferGeometry.
+     * (The original merged into non-indexed geometry, which made the GPU shade every
+     * triangle corner separately; keeping the index buffer lets the vertex cache re-use
+     * shared corners, which roughly halves vertex-shader work on grids, spheres and
+     * cylinders with zero visual difference.)
      */
     function mergeParts(geos) {
-      let totalVerts = 0;
+      let totalV = 0;
+      let totalI = 0;
       let hasColor = false;
       for (const g of geos) {
         if (g.attributes.color) hasColor = true;
+        if (!g.attributes.normal) g.computeVertexNormals();
+        totalV += g.attributes.position.count;
+        totalI += g.index ? g.index.count : g.attributes.position.count;
       }
-      const normalized = geos.map((g) => {
-        const geom = g.index ? g.toNonIndexed() : g.clone();
-        if (!geom.attributes.normal) geom.computeVertexNormals();
-        if (!geom.attributes.uv) {
-          const cnt = geom.attributes.position.count;
-          geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cnt * 2), 2));
-        }
-        if (hasColor && !geom.attributes.color) {
-          const cnt = geom.attributes.position.count;
-          geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cnt * 3).fill(1.0), 3));
-        }
-        totalVerts += geom.attributes.position.count;
-        return geom;
-      });
 
-      const pos = new Float32Array(totalVerts * 3);
-      const norm = new Float32Array(totalVerts * 3);
-      const uv = new Float32Array(totalVerts * 2);
-      const col = hasColor ? new Float32Array(totalVerts * 3) : null;
+      const pos = new Float32Array(totalV * 3);
+      const norm = new Float32Array(totalV * 3);
+      const uv = new Float32Array(totalV * 2);
+      const col = hasColor ? new Float32Array(totalV * 3) : null;
+      const idx = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
 
-      let offset = 0;
-      for (const geom of normalized) {
-        const cnt = geom.attributes.position.count;
-        pos.set(geom.attributes.position.array, offset * 3);
-        norm.set(geom.attributes.normal.array, offset * 3);
-        uv.set(geom.attributes.uv.array, offset * 2);
-        if (hasColor) col.set(geom.attributes.color.array, offset * 3);
-        offset += cnt;
-        geom.dispose();
+      let vOff = 0;
+      let iOff = 0;
+      for (const g of geos) {
+        const cnt = g.attributes.position.count;
+        pos.set(g.attributes.position.array, vOff * 3);
+        norm.set(g.attributes.normal.array, vOff * 3);
+        if (g.attributes.uv) uv.set(g.attributes.uv.array, vOff * 2);
+        if (hasColor) {
+          if (g.attributes.color) col.set(g.attributes.color.array, vOff * 3);
+          else col.fill(1.0, vOff * 3, (vOff + cnt) * 3);
+        }
+        if (g.index) {
+          const ia = g.index.array;
+          for (let i = 0; i < ia.length; i++) idx[iOff + i] = ia[i] + vOff;
+          iOff += ia.length;
+        } else {
+          for (let i = 0; i < cnt; i++) idx[iOff + i] = vOff + i;
+          iOff += cnt;
+        }
+        vOff += cnt;
       }
 
       const merged = new THREE.BufferGeometry();
@@ -1453,7 +1572,262 @@
       merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
       merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       if (hasColor) merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      merged.setIndex(new THREE.BufferAttribute(idx, 1));
       return merged;
+    }
+
+    /* =========================================================================
+       2b. DRAW-CALL & VERTEX BUDGET TOOLS
+           - batchStatic():  "static batching" - bakes every static mesh that shares a
+                             material into one mesh (hundreds of draw calls -> tens)
+           - buildInstanced(): spatially chunked InstancedMesh + manual frustum culling
+       ========================================================================= */
+    // groupingOnly = true ignores the base colour (used to find meshes that differ ONLY by colour)
+    function materialSignature(m, groupingOnly = false) {
+      const col = (v) => (v && v.isColor ? v.getHex() : -1);
+      const tx = (t) => (t ? t.uuid : '');
+      return [
+        m.type, groupingOnly ? 'any' : col(m.color), col(m.emissive), m.emissiveIntensity, m.roughness, m.metalness,
+        m.opacity, m.transparent ? 1 : 0, m.side, groupingOnly ? 0 : m.vertexColors ? 1 : 0, m.alphaTest,
+        tx(m.map), tx(m.bumpMap), m.bumpScale, tx(m.roughnessMap),
+        m.sheen === undefined ? '' : m.sheen, col(m.sheenColor),
+        m.sheenRoughness === undefined ? '' : m.sheenRoughness,
+        m.specularIntensity === undefined ? '' : m.specularIntensity,
+        m.envMapIntensity === undefined ? '' : m.envMapIntensity,
+        m.clearcoat === undefined ? '' : m.clearcoat,
+        m.fog === false ? 0 : 1, m.toneMapped === false ? 0 : 1,
+        m.depthWrite ? 1 : 0, m.depthTest ? 1 : 0, m.flatShading ? 1 : 0
+      ].join('|');
+    }
+
+    const _bakeM = new THREE.Matrix4();
+    const _rootInv = new THREE.Matrix4();
+
+    function bakeGeometry(mesh, rootInv) {
+      _bakeM.multiplyMatrices(rootInv, mesh.matrixWorld);
+      const g = mesh.geometry.clone();
+      g.applyMatrix4(_bakeM);
+      if (_bakeM.determinant() < 0) {
+        // Mirrored transform flips triangle winding; restore it so single-sided faces survive.
+        if (!g.index) {
+          g.dispose();
+          return null;
+        }
+        const a = g.index.array;
+        for (let i = 0; i < a.length; i += 3) {
+          const t = a[i + 1];
+          a[i + 1] = a[i + 2];
+          a[i + 2] = t;
+        }
+      }
+      return g;
+    }
+
+    /**
+     * Static batching. Every opaque, single-material mesh below `root` that is rigid relative
+     * to `root` is baked (in root space) and merged per material signature.
+     * Transparent meshes, instanced meshes, multi-material meshes, anything flagged
+     * userData.noBatch and any subtree in `stopAt` (separately animated bones) are left alone.
+     */
+    function batchStatic(root, stopAt = null) {
+      root.updateMatrixWorld(true);
+      _rootInv.copy(root.matrixWorld).invert();
+
+      const buckets = new Map();
+      const collect = (node) => {
+        const kids = node.children;
+        for (let i = 0; i < kids.length; i++) {
+          const o = kids[i];
+          if (o.userData && o.userData.noBatch) continue;
+          if (stopAt && stopAt.has(o)) continue;
+          if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && o.visible && o.geometry) {
+            const mat = o.material;
+            if (!Array.isArray(mat) && !mat.transparent && o.geometry.attributes.position) {
+              const key = materialSignature(mat);
+              let b = buckets.get(key);
+              if (!b) {
+                b = { material: mat, meshes: [] };
+                buckets.set(key, b);
+              }
+              b.meshes.push(o);
+            }
+          }
+          if (o.children.length) collect(o);
+        }
+      };
+      collect(root);
+
+      // Colour-merge: plain (untextured, opaque) materials that differ ONLY by base colour are
+      // pooled into one group; each mesh's colour is baked into a vertex-colour attribute and
+      // the group renders with a white material. Lighting is mathematically identical
+      // (vertex colour multiplies the diffuse term exactly like material.color does).
+      const colourMergeable = (m) =>
+        (m.type === 'MeshStandardMaterial' || m.type === 'MeshPhysicalMaterial' || m.type === 'MeshBasicMaterial') &&
+        !m.map && !m.bumpMap && !m.roughnessMap && !m.vertexColors && !m.alphaTest &&
+        !(m.emissive && m.emissive.isColor && m.emissive.getHex() !== 0);
+      const groups = new Map();
+      buckets.forEach((b, key) => {
+        if (!colourMergeable(b.material)) {
+          groups.set('S:' + key, { material: b.material, meshes: b.meshes, colours: null });
+          return;
+        }
+        const gk = 'C:' + materialSignature(b.material, true);
+        let g = groups.get(gk);
+        if (!g) {
+          g = { material: b.material, meshes: [], colours: new Set() };
+          groups.set(gk, g);
+        }
+        for (let i = 0; i < b.meshes.length; i++) g.meshes.push(b.meshes[i]);
+        g.colours.add(b.material.color.getHex());
+      });
+
+      let removed = 0;
+      let created = 0;
+      groups.forEach((b) => {
+        if (b.meshes.length < 2) return;
+        const useVertexColour = b.colours !== null && b.colours.size > 1;
+        const baked = [];
+        const used = [];
+        for (const m of b.meshes) {
+          const g = bakeGeometry(m, _rootInv);
+          if (g) {
+            if (useVertexColour) {
+              const c = m.material.color;
+              const n = g.attributes.position.count;
+              const arr = new Float32Array(n * 3);
+              for (let i = 0; i < n; i++) {
+                arr[i * 3] = c.r;
+                arr[i * 3 + 1] = c.g;
+                arr[i * 3 + 2] = c.b;
+              }
+              g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+            }
+            baked.push(g);
+            used.push(m);
+          }
+        }
+        if (baked.length < 2) {
+          baked.forEach((g) => g.dispose());
+          return;
+        }
+        const merged = mergeParts(baked);
+        baked.forEach((g) => g.dispose());
+        merged.computeBoundingSphere();
+        let material = b.material;
+        if (useVertexColour) {
+          material = b.material.clone();
+          material.color.set(0xffffff);
+          material.vertexColors = true;
+        }
+        const mesh = new THREE.Mesh(merged, material);
+        mesh.userData.batched = true;
+        root.add(mesh);
+        for (const m of used) {
+          if (m.parent) m.parent.remove(m);
+        }
+        removed += used.length;
+        created++;
+      });
+      return { removed, created };
+    }
+
+    // ---- Spatially chunked, frustum-culled instancing ----------------------------------
+    const CHUNK_TRI_BUDGET = 40000;   // max triangles a single chunk should hold
+    const CHUNK_MAX_EXTENT = 40;      // max chunk footprint in world units (x or z)
+    const instanceChunks = [];        // { mesh, sphere }
+    const _chunkSphere = new THREE.Sphere();
+    const _instV = new THREE.Vector3();
+
+    function buildInstanced(geo, mat, matrices, colors = null) {
+      const n = matrices.length;
+      if (n === 0) return null;
+      if (geo.boundingSphere === null) geo.computeBoundingSphere();
+      const gc = geo.boundingSphere.center;
+      const gr = geo.boundingSphere.radius;
+      const tris = (geo.index ? geo.index.count : geo.attributes.position.count) / 3;
+      const maxPer = THREE.MathUtils.clamp(Math.floor(CHUNK_TRI_BUDGET / Math.max(tris, 1)), 24, 512);
+
+      // k-d style recursive median split on the XZ plane
+      const leaves = [];
+      const all = new Array(n);
+      for (let i = 0; i < n; i++) all[i] = i;
+      const split = (ids) => {
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (let k = 0; k < ids.length; k++) {
+          const e = matrices[ids[k]].elements;
+          if (e[12] < minX) minX = e[12];
+          if (e[12] > maxX) maxX = e[12];
+          if (e[14] < minZ) minZ = e[14];
+          if (e[14] > maxZ) maxZ = e[14];
+        }
+        const extX = maxX - minX;
+        const extZ = maxZ - minZ;
+        if (ids.length <= maxPer && Math.max(extX, extZ) <= CHUNK_MAX_EXTENT) {
+          leaves.push(ids);
+          return;
+        }
+        if (ids.length < 2) {
+          leaves.push(ids);
+          return;
+        }
+        const axis = extX >= extZ ? 12 : 14;
+        ids.sort((a, b) => matrices[a].elements[axis] - matrices[b].elements[axis]);
+        const mid = ids.length >> 1;
+        split(ids.slice(0, mid));
+        split(ids.slice(mid));
+      };
+      split(all);
+
+      const made = [];
+      for (const ids of leaves) {
+        const im = new THREE.InstancedMesh(geo, mat, ids.length);
+        let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+        for (let k = 0; k < ids.length; k++) {
+          const m = matrices[ids[k]];
+          im.setMatrixAt(k, m);
+          if (colors && colors[ids[k]]) im.setColorAt(k, colors[ids[k]]);
+          _instV.copy(gc).applyMatrix4(m);
+          const r = gr * m.getMaxScaleOnAxis();
+          if (_instV.x - r < x0) x0 = _instV.x - r;
+          if (_instV.y - r < y0) y0 = _instV.y - r;
+          if (_instV.z - r < z0) z0 = _instV.z - r;
+          if (_instV.x + r > x1) x1 = _instV.x + r;
+          if (_instV.y + r > y1) y1 = _instV.y + r;
+          if (_instV.z + r > z1) z1 = _instV.z + r;
+        }
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+
+        // Conservative world sphere (+0.6 pads the wind-sway vertex displacement)
+        const sphere = new THREE.Sphere(
+          new THREE.Vector3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5),
+          0.5 * Math.hypot(x1 - x0, y1 - y0, z1 - z0) + 0.6
+        );
+
+        // We cull chunks ourselves (cullInstanceChunks), independent of three.js internals.
+        im.frustumCulled = false;
+        im.matrixAutoUpdate = false;
+        scene.add(im);
+        instanceChunks.push({ mesh: im, sphere });
+        made.push(im);
+      }
+      return made;
+    }
+
+    const _projScreen = new THREE.Matrix4();
+    const _frustum = new THREE.Frustum();
+    let visibleChunkCount = 0;
+    function cullInstanceChunks(cam) {
+      _projScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      _frustum.setFromProjectionMatrix(_projScreen);
+      let vis = 0;
+      for (let i = 0; i < instanceChunks.length; i++) {
+        const c = instanceChunks[i];
+        const v = _frustum.intersectsSphere(c.sphere);
+        c.mesh.visible = v;
+        if (v) vis++;
+      }
+      visibleChunkCount = vis;
     }
 
     /**
@@ -2210,18 +2584,32 @@
 
     // Direct hardware-MSAA rendering without multi-pass bloom eliminates both
     // post-processing latency/lag and bright single-pixel "firefly" speckle artifacts.
-    const nativeDpr = window.devicePixelRatio || 1;
     const maxDpr = Math.min(nativeDpr, 2.0);
     const minDpr = isMobile ? Math.min(maxDpr, 1.15) : Math.min(maxDpr, 1.25);
-    let currentDpr = maxDpr;
+
+    // Resolution ladder used by the adaptive governor (section 13). Level 0 = full quality.
+    const dprLevels = [];
+    for (let d = maxDpr; d > minDpr + 0.01; d -= 0.15) dprLevels.push(+d.toFixed(2));
+    dprLevels.push(+minDpr.toFixed(2));
+    let dprLevel = 0;
+    if (QUALITY === 'low') {
+      // weak phones start lower and are allowed to climb back up if they have headroom
+      const i = dprLevels.findIndex((d) => d <= 1.5);
+      dprLevel = i === -1 ? dprLevels.length - 1 : i;
+    }
+    let currentDpr = dprLevels[dprLevel];
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: QUALITY !== 'low',
       powerPreference: 'high-performance',
       precision: 'highp',
       stencil: false
     });
-    texAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
+    // Anisotropic filtering budget per tier (the original silently used 16x on phones too).
+    texAnisotropy = Math.min(
+      renderer.capabilities.getMaxAnisotropy(),
+      QUALITY === 'high' ? 16 : QUALITY === 'medium' ? 8 : 4
+    );
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = false;
@@ -2229,6 +2617,11 @@
     renderer.toneMappingExposure = 1.28;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
+
+    // Alpha-to-coverage turns hard alpha-tested leaf edges into MSAA-smoothed edges
+    // (only possible when the context really got a multisampled backbuffer).
+    const ctxAttrs = renderer.getContext().getContextAttributes();
+    const USE_A2C = !NO_A2C && !!(ctxAttrs && ctxAttrs.antialias);
 
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x131d30, 0.0135);
@@ -2335,6 +2728,11 @@
        ========================================================================= */
     const colliders = []; // { type: 'circle', x, z, r } or { type: 'box', minX, maxX, minZ, maxZ }
 
+    // Rigid garden hardware (arch frames, vines, curbs, lamp posts, plinths) is collected here
+    // and static-batched in finalizeScene() -> a handful of draw calls instead of ~150.
+    const worldStatic = new THREE.Group();
+    scene.add(worldStatic);
+
     const grassTex = createGrassTextures();
     const groundGeo = new THREE.PlaneGeometry(140, 140);
     groundGeo.rotateX(-Math.PI / 2);
@@ -2371,7 +2769,7 @@
     [-1, 1].forEach((side) => {
       const curbMesh = new THREE.Mesh(curbGeo, curbMat);
       curbMesh.position.set(side * (pathWidth * 0.5 + 0.07), 0.025, 3.5);
-      scene.add(curbMesh);
+      worldStatic.add(curbMesh);
     });
 
     // Circular celebration plaza centered at (0, 0, -25.5)
@@ -2500,6 +2898,7 @@
     // Arch ironwork & climbing woody vines
     const archFrameMat = new THREE.MeshStandardMaterial({ color: 0x2a3326, roughness: 0.85, metalness: 0.18 });
     const wireMat = new THREE.MeshBasicMaterial({ color: 0x22262b });
+    const vineMat = new THREE.MeshStandardMaterial({ color: 0x3b4d2e, roughness: 0.9 });
 
     const bulbHaloPositions = [];
     const candleHaloPositions = [];
@@ -2520,7 +2919,7 @@
         new THREE.TubeGeometry(archCurve, 36, 0.16, 7, false),
         archFrameMat
       );
-      scene.add(coreMesh);
+      worldStatic.add(coreMesh);
 
       // Spiraling climbing vines wrapped around the arch
       for (let v = 0; v < 2; v++) {
@@ -2540,10 +2939,10 @@
           );
         }
         const vineCurve = new THREE.CatmullRomCurve3(vinePts);
-        scene.add(
+        worldStatic.add(
           new THREE.Mesh(
             new THREE.TubeGeometry(vineCurve, 36, 0.032, 5, false),
-            new THREE.MeshStandardMaterial({ color: 0x3b4d2e, roughness: 0.9 })
+            vineMat
           )
         );
       }
@@ -2825,7 +3224,7 @@
       finial.position.y = 3.89;
       g.add(finial);
 
-      scene.add(g);
+      worldStatic.add(g);
       colliders.push({ type: 'circle', x, z, r: 0.34 });
     }
 
@@ -2847,7 +3246,7 @@
     ].forEach(([px, pz, ph, lScale]) => {
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.54, ph, 0.54), stonePlinthMat);
       plinth.position.set(px, ph * 0.5, pz);
-      scene.add(plinth);
+      worldStatic.add(plinth);
       createLantern(px, pz, lScale, ph);
     });
 
@@ -3139,25 +3538,7 @@
       addTree(tx, tz, 1.0 + rand() * 0.7, dist < plazaRadius + 9.2 && i % 2 === 0);
     }
 
-    // --- Instantiate All Optimized Instanced Meshes ---
-    function buildInstanced(geo, mat, matrices, colors = null, isStatic = true) {
-      const count = matrices.length;
-      if (count === 0) return null;
-      const im = new THREE.InstancedMesh(geo, mat, count);
-      for (let i = 0; i < count; i++) {
-        im.setMatrixAt(i, matrices[i]);
-        if (colors && colors[i]) im.setColorAt(i, colors[i]);
-      }
-      im.instanceMatrix.needsUpdate = true;
-      if (colors) im.instanceColor.needsUpdate = true;
-      if (isStatic) {
-        im.updateMatrix();
-        im.matrixAutoUpdate = false;
-      }
-      scene.add(im);
-      return im;
-    }
-
+    // --- Instantiate All Optimized Instanced Meshes (spatially chunked + frustum culled) ---
     const petalMat = applyWindSway(
       new THREE.MeshStandardMaterial({
         map: petalTex,
@@ -3200,6 +3581,7 @@
       new THREE.MeshStandardMaterial({
         map: babysBreathTex,
         alphaTest: 0.36,
+        alphaToCoverage: USE_A2C,
         roughness: 0.74,
         metalness: 0.0,
         side: THREE.DoubleSide
@@ -3217,6 +3599,7 @@
         roughnessMap: leafFrondTex.roughnessMap,
         vertexColors: true,
         alphaTest: 0.42,
+        alphaToCoverage: USE_A2C,
         roughness: 0.68,
         metalness: 0.02,
         side: THREE.DoubleSide
@@ -3233,6 +3616,7 @@
         bumpScale: 0.04,
         vertexColors: true,
         alphaTest: 0.42,
+        alphaToCoverage: USE_A2C,
         roughness: 0.68,
         metalness: 0.02,
         side: THREE.DoubleSide
@@ -3247,6 +3631,7 @@
         map: plumeTex,
         vertexColors: true,
         alphaTest: 0.30,
+        alphaToCoverage: USE_A2C,
         roughness: 0.86,
         metalness: 0.0,
         side: THREE.DoubleSide
@@ -3261,6 +3646,7 @@
         map: fernTex,
         vertexColors: true,
         alphaTest: 0.36,
+        alphaToCoverage: USE_A2C,
         roughness: 0.76,
         metalness: 0.0,
         side: THREE.DoubleSide
@@ -3287,6 +3673,7 @@
         map: canopyTex,
         vertexColors: true,
         alphaTest: 0.40,
+        alphaToCoverage: USE_A2C,
         roughness: 0.80,
         metalness: 0.0,
         side: THREE.DoubleSide
@@ -3301,6 +3688,7 @@
         map: canopyTex,
         vertexColors: true,
         alphaTest: 0.40,
+        alphaToCoverage: USE_A2C,
         roughness: 0.84,
         metalness: 0.0,
         side: THREE.DoubleSide
@@ -3408,6 +3796,7 @@
         flameMat,
         lanternFlames.length
       );
+      lanternFlameIM.frustumCulled = false;
       scene.add(lanternFlameIM);
     }
 
@@ -3754,26 +4143,33 @@
     if (mergedBerries.length) cakeGroup.add(new THREE.Mesh(mergeParts(mergedBerries), berryMat));
     if (mergedBerryLeaves.length) cakeGroup.add(new THREE.Mesh(mergeParts(mergedBerryLeaves), berryLeafMat));
 
-    // Sculpted Golden "16" Cake Topper
+    // Sculpted Golden "16" Cake Topper (text drawn again once the web-font is ready)
     const topperCanvas = document.createElement('canvas');
     topperCanvas.width = 256;
     topperCanvas.height = 256;
     const tCtx = topperCanvas.getContext('2d');
-    tCtx.clearRect(0, 0, 256, 256);
-    tCtx.textAlign = 'center';
-    tCtx.textBaseline = 'middle';
-    tCtx.font = '700 156px "Playfair Display", Georgia, serif';
-    const tg = tCtx.createLinearGradient(0, 40, 0, 210);
-    tg.addColorStop(0, '#fff4cc');
-    tg.addColorStop(0.5, '#eab959');
-    tg.addColorStop(1, '#b87d2c');
-    tCtx.fillStyle = tg;
-    tCtx.fillText('16', 128, 128);
-    tCtx.lineWidth = 4;
-    tCtx.strokeStyle = '#fff9e6';
-    tCtx.strokeText('16', 128, 128);
+    function drawTopper() {
+      tCtx.clearRect(0, 0, 256, 256);
+      tCtx.textAlign = 'center';
+      tCtx.textBaseline = 'middle';
+      tCtx.font = '700 156px "Playfair Display", Georgia, serif';
+      const tg = tCtx.createLinearGradient(0, 40, 0, 210);
+      tg.addColorStop(0, '#fff4cc');
+      tg.addColorStop(0.5, '#eab959');
+      tg.addColorStop(1, '#b87d2c');
+      tCtx.fillStyle = tg;
+      tCtx.fillText('16', 128, 128);
+      tCtx.lineWidth = 4;
+      tCtx.strokeStyle = '#fff9e6';
+      tCtx.strokeText('16', 128, 128);
+    }
+    drawTopper();
     const topperTex = new THREE.CanvasTexture(topperCanvas);
     topperTex.colorSpace = THREE.SRGBColorSpace;
+    fontRedraws.push(() => {
+      drawTopper();
+      topperTex.needsUpdate = true;
+    });
 
     const topperMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.24, 0.24),
@@ -3796,6 +4192,7 @@
     });
 
     // 16 Birthday Candles with Gently Animated Flames
+    // (flames are collected here and converted into ONE animated InstancedMesh in finalizeScene)
     const candleFlames = [];
     const candleColors = [0xffb3c8, 0xffe29e, 0xd8b8ff, 0xffffff, 0xffc6a8];
     const candleSpots = [];
@@ -3819,7 +4216,7 @@
       const fl = new THREE.Mesh(new THREE.ConeGeometry(0.011, 0.036, 6), flameMat);
       fl.position.set(cs.x, cs.y + 0.128, cs.z);
       cakeGroup.add(fl);
-      candleFlames.push({ mesh: fl, baseY: cs.y + 0.128, phase: idx * 0.72 });
+      candleFlames.push({ mesh: fl, baseY: cs.y + 0.128, phase: idx * 0.72, r: 0.011, h: 0.036 });
     });
 
     // --- Realistic Porcelain Dessert Plate + Layered Triangular "Cake Piece" + Metallic Fork & Spoon ---
@@ -4136,7 +4533,7 @@
       const fl = new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.024, 6), flameMat);
       fl.position.y = 0.034;
       vg.add(fl);
-      candleFlames.push({ mesh: fl, baseY: 0.034, phase: rand() * Math.PI * 2 });
+      candleFlames.push({ mesh: fl, baseY: 0.034, phase: rand() * Math.PI * 2, r: 0.008, h: 0.024 });
 
       tableGroup.add(vg);
     }
@@ -4350,7 +4747,9 @@
     });
 
     // --- Swaying Glossy Metallic & Pearl Balloon Bouquets ---
-    const balloonClusters = [];
+    // Balloons + knots are two tiny InstancedMeshes per material family and ALL strings are
+    // ONE LineSegments buffer: ~6 draw calls instead of ~45, one small GPU upload per frame.
+    const balloonItems = [];
     const balloonGeo = new THREE.SphereGeometry(0.28, 16, 14);
     balloonGeo.scale(0.92, 1.12, 0.92);
     const knotGeo = new THREE.ConeGeometry(0.035, 0.055, 6);
@@ -4363,47 +4762,115 @@
       weight.position.y = 0.07;
       group.add(weight);
 
-      const items = [];
       colors.forEach((hex, idx) => {
         const ang = (idx / colors.length) * Math.PI * 2;
         const rad = idx === 0 ? 0.0 : 0.24 + (idx % 2) * 0.14;
         const h = 2.05 + (idx % 3) * 0.34 + (idx === 0 ? 0.45 : 0);
         const lx = Math.cos(ang) * rad;
         const lz = Math.sin(ang) * rad;
-
-        const bMesh = new THREE.Mesh(
-          balloonGeo,
-          new THREE.MeshStandardMaterial({
-            color: hex,
-            roughness: 0.26,
-            metalness: hex === 0xe8be6e || hex === 0xd99282 ? 0.48 : 0.14
-          })
-        );
-        bMesh.position.set(lx, h, lz);
-        group.add(bMesh);
-
-        const knot = new THREE.Mesh(knotGeo, bMesh.material);
-        knot.position.set(lx, h - 0.31, lz);
-        group.add(knot);
-
-        const lineGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(0, 0.12, 0),
-          new THREE.Vector3(lx * 0.4, h * 0.52, lz * 0.4),
-          new THREE.Vector3(lx, h - 0.33, lz)
-        ]);
-        const line = new THREE.Line(lineGeo, stringMat);
-        group.add(line);
-
-        items.push({ mesh: bMesh, knot, line, baseX: lx, baseY: h, baseZ: lz, phase: idx * 1.15 + bx });
+        balloonItems.push({
+          gx: bx,
+          gz: bz,
+          baseX: lx,
+          baseY: h,
+          baseZ: lz,
+          hex,
+          metal: hex === 0xe8be6e || hex === 0xd99282,
+          phase: idx * 1.15 + bx,
+          im: null,
+          kim: null,
+          idx: 0
+        });
       });
 
-      balloonClusters.push(items);
       plazaGroup.add(group);
     }
 
     addBalloonBouquet(-3.35, plazaCenterZ - 1.2, [0xe8be6e, 0xf59bb4, 0xfff0e6, 0xd99282, 0xf7bfd0, 0xe8be6e]);
     addBalloonBouquet(2.95, plazaCenterZ - 2.6, [0xf59bb4, 0xe8be6e, 0xfff5ec, 0xd6a6e8, 0xd99282]);
     addBalloonBouquet(-3.1, plazaCenterZ + 2.4, [0xfff0e6, 0xf28aa8, 0xe8be6e, 0xf8c6d8]);
+
+    const balloonFamilies = [
+      {
+        items: balloonItems.filter((b) => b.metal),
+        mat: new THREE.MeshStandardMaterial({ roughness: 0.26, metalness: 0.48 })
+      },
+      {
+        items: balloonItems.filter((b) => !b.metal),
+        mat: new THREE.MeshStandardMaterial({ roughness: 0.26, metalness: 0.14 })
+      }
+    ].filter((f) => f.items.length > 0);
+
+    balloonFamilies.forEach((fam) => {
+      const bim = new THREE.InstancedMesh(balloonGeo, fam.mat, fam.items.length);
+      const kim = new THREE.InstancedMesh(knotGeo, fam.mat, fam.items.length);
+      bim.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      kim.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      bim.frustumCulled = false;
+      kim.frustumCulled = false;
+      fam.items.forEach((it, i) => {
+        tmpColor.setHex(it.hex);
+        bim.setColorAt(i, tmpColor);
+        kim.setColorAt(i, tmpColor);
+        it.im = bim;
+        it.kim = kim;
+        it.idx = i;
+      });
+      bim.instanceColor.needsUpdate = true;
+      kim.instanceColor.needsUpdate = true;
+      scene.add(bim);
+      scene.add(kim);
+    });
+
+    const stringPositions = new Float32Array(balloonItems.length * 4 * 3);
+    const stringAttr = new THREE.BufferAttribute(stringPositions, 3);
+    stringAttr.setUsage(THREE.DynamicDrawUsage);
+    const stringGeo = new THREE.BufferGeometry();
+    stringGeo.setAttribute('position', stringAttr);
+    const stringLines = new THREE.LineSegments(stringGeo, stringMat);
+    stringLines.frustumCulled = false;
+    scene.add(stringLines);
+
+    const _balloonM = new THREE.Matrix4();
+    function updateBalloons(elapsed) {
+      const sp = stringPositions;
+      for (let i = 0; i < balloonItems.length; i++) {
+        const it = balloonItems[i];
+        const sx = Math.sin(elapsed * 1.15 + it.phase) * 0.065;
+        const sy = Math.cos(elapsed * 1.45 + it.phase) * 0.045;
+        const bx = it.baseX + sx;
+        const by = it.baseY + sy;
+        const wx = it.gx + bx;
+        const wz = it.gz + it.baseZ;
+
+        _balloonM.makeTranslation(wx, by, wz);
+        it.im.setMatrixAt(it.idx, _balloonM);
+        _balloonM.makeTranslation(wx, by - 0.31, wz);
+        it.kim.setMatrixAt(it.idx, _balloonM);
+
+        // two segments per balloon: weight -> mid-point, mid-point -> knot
+        const o = i * 12;
+        sp[o] = it.gx;
+        sp[o + 1] = 0.12;
+        sp[o + 2] = it.gz;
+        sp[o + 3] = it.gx + bx * 0.42;
+        sp[o + 4] = by * 0.52;
+        sp[o + 5] = it.gz + it.baseZ * 0.42;
+        sp[o + 6] = sp[o + 3];
+        sp[o + 7] = sp[o + 4];
+        sp[o + 8] = sp[o + 5];
+        sp[o + 9] = wx;
+        sp[o + 10] = by - 0.33;
+        sp[o + 11] = wz;
+      }
+      for (let f = 0; f < balloonFamilies.length; f++) {
+        const it0 = balloonFamilies[f].items[0];
+        it0.im.instanceMatrix.needsUpdate = true;
+        it0.kim.instanceMatrix.needsUpdate = true;
+      }
+      stringAttr.needsUpdate = true;
+    }
+    updateBalloons(0);
 
     // --- Wrapped 3D Gift Boxes with Ribbons & Sculpted Bows ---
     // --- Wrapped 3D Gift Boxes with Ribbons & Sculpted Bows (Merged per-material = 2 draw calls/box!) ---
@@ -4899,6 +5366,7 @@
     const directPhotoMesh = new THREE.Mesh(new THREE.PlaneGeometry(insetW, insetH), directPhotoMat);
     directPhotoMesh.position.set(0, insetCenterY, 0.031); // +0.003 proud of photoMesh to prevent z-fighting
     directPhotoMesh.visible = false;
+    directPhotoMesh.userData.noBatch = true; // its material/texture is swapped at runtime
     boardHolder.add(directPhotoMesh);
 
     function enableWebGLPhotoPlane(imgEl) {
@@ -4931,7 +5399,8 @@
     }
 
     // Seamless CSS3D photo fallback for local `file://` folders where browsers block
-    // local images from uploading directly into WebGL textures
+    // local images from uploading directly into WebGL textures.
+    // (CSS3DRenderer is only downloaded when this fallback is actually needed.)
     const CSS_SCALE = 250;
     let cssRenderer = null;
     let cssScene = null;
@@ -4945,9 +5414,17 @@
     const cssToCam = new THREE.Vector3();
     const cssInCam = new THREE.Vector3();
 
-    function enableCssPhotoFallback(imgEl) {
+    async function enableCssPhotoFallback(imgEl) {
       if (cssRenderer) return;
       directPhotoMesh.visible = false;
+
+      let CSS3DRenderer, CSS3DObject;
+      try {
+        ({ CSS3DRenderer, CSS3DObject } = await import('three/addons/renderers/CSS3DRenderer.js'));
+      } catch (err) {
+        return;
+      }
+      if (cssRenderer) return;
 
       cssRenderer = new CSS3DRenderer();
       cssRenderer.setSize(window.innerWidth, window.innerHeight);
@@ -5055,6 +5532,7 @@
       })
     );
     photoMesh.position.z = 0.028;
+    photoMesh.userData.noBatch = true;
     boardHolder.add(photoMesh);
 
     // Warm perimeter marquee frame bulbs accenting the photo board (1 single InstancedMesh draw call)
@@ -5088,6 +5566,7 @@
     );
     for (let i = 0; i < pbBulbMats.length; i++) pbBulbIM.setMatrixAt(i, pbBulbMats[i]);
     pbBulbIM.instanceMatrix.needsUpdate = true;
+    pbBulbIM.frustumCulled = false;
     boardHolder.add(pbBulbIM);
 
     /* =========================================================================
@@ -5102,6 +5581,8 @@
       side: THREE.DoubleSide
     });
     const petalIM = new THREE.InstancedMesh(petalGeo, petalFallMat, petalCount);
+    petalIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    petalIM.frustumCulled = false;
     const petalData = [];
     for (let i = 0; i < petalCount; i++) {
       const inPlaza = i < 36;
@@ -5681,13 +6162,18 @@
 
     /* =========================================================================
        12. WEB AUDIO SYNTHESIZED BIRTHDAY MUSIC ("Happy Birthday to You")
+           Same notes, timbre and tempo as before, but scheduled with a short
+           look-ahead pump instead of ~100 oscillators per phrase, and parked
+           while the tab is hidden (no background CPU / battery drain).
        ========================================================================= */
     let audioCtx = null;
     let musicStarted = false;
+    let musicTimer = 0;
+    const PAUSE_AUDIO_IN_BACKGROUND = true;
 
     function startBirthdayMusic() {
       if (musicStarted) {
-        if (audioCtx && audioCtx.state === 'suspended') {
+        if (audioCtx && audioCtx.state === 'suspended' && !document.hidden) {
           audioCtx.resume().catch(() => {});
         }
         return;
@@ -5768,27 +6254,34 @@
           overtone.stop(startTime + dur + 0.65);
         }
 
-        function schedulePhrase(startAt) {
-          let t = startAt;
-          melody.forEach(([freq, beats, chord]) => {
+        // Look-ahead pump: only the notes due within the next ~0.6 s are ever created, and
+        // because it follows audioCtx.currentTime it never piles up while the context is
+        // suspended (autoplay-blocked or tab hidden).
+        let noteIdx = 0;
+        let nextNoteTime = audioCtx.currentTime + 0.12;
+        const LOOKAHEAD = 0.6;
+        function pumpMusic() {
+          if (!audioCtx || audioCtx.state === 'closed') return;
+          const horizon = audioCtx.currentTime + LOOKAHEAD;
+          while (nextNoteTime < horizon) {
+            const [freq, beats, chord] = melody[noteIdx];
             const dur = beats * beatSec;
-            playCelesta(freq * 2, t, dur, 0.24);
+            playCelesta(freq * 2, nextNoteTime, dur, 0.24);
             if (chord) {
               chord.forEach((cf, idx) => {
-                playCelesta(cf, t + idx * 0.035, dur * 1.1, 0.11);
+                playCelesta(cf, nextNoteTime + idx * 0.035, dur * 1.1, 0.11);
               });
             }
-            t += dur;
-          });
-          const loopDelayMs = Math.max(500, (t + 0.8 - audioCtx.currentTime) * 1000);
-          setTimeout(() => {
-            if (audioCtx && audioCtx.state !== 'closed') {
-              schedulePhrase(Math.max(audioCtx.currentTime + 0.08, t + 0.6));
+            nextNoteTime += dur;
+            noteIdx++;
+            if (noteIdx >= melody.length) {
+              noteIdx = 0;
+              nextNoteTime += 0.6; // short breath between repeats, as before
             }
-          }, loopDelayMs - 250);
+          }
         }
-
-        schedulePhrase(audioCtx.currentTime + 0.12);
+        pumpMusic();
+        musicTimer = setInterval(pumpMusic, 150);
       } catch (err) {
         // Ignore audio autoplay blocks gracefully
       }
@@ -5798,7 +6291,7 @@
     // plus seamless one-time unlock listeners if the browser suspends autoplay.
     function ensureAudioAutoplay() {
       startBirthdayMusic();
-      if (audioCtx && audioCtx.state === 'suspended') {
+      if (audioCtx && audioCtx.state === 'suspended' && !document.hidden) {
         audioCtx.resume().catch(() => {});
       }
     }
@@ -5810,7 +6303,7 @@
     });
 
     /* =========================================================================
-       13. COLLISION RESOLUTION & SMOOTH ANIMATION LOOP
+       13. COLLISION RESOLUTION
        ========================================================================= */
     function resolveCollisions(pos) {
       const playerR = 0.34;
@@ -5871,6 +6364,263 @@
       }
     }
 
+    /* =========================================================================
+       14. SCENE FINALIZATION: flame instancing, static batching, matrix freeze
+       ========================================================================= */
+    let candleFlameIM = null;
+    let batchSummary = '';
+
+    function finalizeScene() {
+      scene.updateMatrixWorld(true);
+
+      // (a) All 19 candle / tea-light flames -> ONE animated InstancedMesh (was 19 draw calls)
+      if (candleFlames.length > 0) {
+        candleFlameIM = new THREE.InstancedMesh(
+          new THREE.ConeGeometry(1, 1, 6),
+          flameMat,
+          candleFlames.length
+        );
+        candleFlameIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        candleFlameIM.frustumCulled = false;
+        const wp = new THREE.Vector3();
+        candleFlames.forEach((cf) => {
+          cf.mesh.getWorldPosition(wp);
+          cf.wx = wp.x;
+          cf.wy = wp.y;
+          cf.wz = wp.z;
+          if (cf.mesh.parent) cf.mesh.parent.remove(cf.mesh);
+        });
+        scene.add(candleFlameIM);
+      }
+
+      // (b) Static batching: bake every rigid mesh that shares a material into one mesh.
+      //     Transparent glass, alpha-tested banner/topper, the photo planes and every
+      //     animated object are deliberately left untouched.
+      const none = { removed: 0, created: 0 };
+      const w = NO_BATCH ? none : batchStatic(worldStatic);
+      const p = NO_BATCH ? none : batchStatic(plazaGroup);
+      const rigBones = new Set([
+        character.leftLeg, character.rightLeg, character.leftArm, character.rightArm, character.longHairGroup
+      ]);
+      let rigRemoved = 0;
+      let rigCreated = 0;
+      const rb = NO_BATCH ? none : batchStatic(character.bodyPivot, rigBones);
+      rigRemoved += rb.removed;
+      rigCreated += rb.created;
+      rigBones.forEach((bone) => {
+        const r = NO_BATCH ? none : batchStatic(bone);
+        rigRemoved += r.removed;
+        rigCreated += r.created;
+      });
+      batchSummary = NO_BATCH
+        ? 'batching OFF (?nobatch)'
+        : `batched ${w.removed + p.removed + rigRemoved} meshes -> ` +
+          `${w.created + p.created + rigCreated} draw calls`;
+
+      // (c) Freeze the world: static objects never recompute their matrices again; only the
+      //     character rig is stepped (see animate()).
+      scene.updateMatrixWorld(true);
+      scene.traverse((o) => {
+        o.matrixAutoUpdate = false;
+      });
+      character.root.traverse((o) => {
+        o.matrixAutoUpdate = true;
+      });
+      scene.matrixWorldAutoUpdate = false;
+    }
+
+    /* =========================================================================
+       15. START-UP SEQUENCE: fonts + photo -> shader compile + GPU upload -> first frame
+       ========================================================================= */
+    const _size2 = new THREE.Vector2();
+
+    function applyFontRedraws() {
+      for (let i = 0; i < fontRedraws.length; i++) fontRedraws[i]();
+    }
+
+    async function settleFonts() {
+      await Promise.race([fontsReady, sleep(1800)]);
+      applyFontRedraws(); // one single redraw/upload of the 22 MB board instead of several
+      if (!fontsDone) fontsReady.then(applyFontRedraws);
+      await Promise.race([photoReady, sleep(2500)]);
+    }
+
+    /**
+     * Compiles every shader program in parallel and pushes every geometry buffer and
+     * texture to the GPU through a single 1x1-pixel pass with culling disabled, so nothing
+     * has to compile or upload while the player is turning the camera (the classic
+     * "first time I look at the teddy bears" freeze).
+     */
+    async function prewarm() {
+      renderer.getSize(_size2);
+      const restore = [];
+      scene.traverse((o) => {
+        if (o.frustumCulled) {
+          o.frustumCulled = false;
+          restore.push(o);
+        }
+      });
+      for (let i = 0; i < instanceChunks.length; i++) instanceChunks[i].mesh.visible = true;
+
+      try {
+        try {
+          if (typeof renderer.compileAsync === 'function') await renderer.compileAsync(scene, camera);
+          else renderer.compile(scene, camera);
+        } catch (err) {
+          /* compile happens lazily on first render instead */
+        }
+
+        // one 1x1-pixel pass with culling disabled: uploads every buffer and texture
+        renderer.setScissorTest(true);
+        renderer.setViewport(0, 0, 1, 1);
+        renderer.setScissor(0, 0, 1, 1);
+        renderer.render(scene, camera);
+      } catch (err) {
+        /* non-fatal: everything simply uploads lazily instead */
+      } finally {
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, _size2.x, _size2.y);
+        renderer.setClearColor(0x0b1320, 1);
+        renderer.clear();
+        for (let i = 0; i < restore.length; i++) restore[i].frustumCulled = true;
+        renderer.info.reset();
+      }
+    }
+
+    /* =========================================================================
+       16. FRAME-PACING GOVERNOR (adaptive resolution + refresh-aware pacing)
+           - never reacts to start-up / tab-switch noise (warm-up windows)
+           - judges the average frame time of 1 s windows against the display's own
+             refresh interval, so 60 / 90 / 120 / 144 Hz screens are all treated fairly
+           - degrades:  resolution ladder first, then (>75 Hz screens only) a steady 60 fps cap
+           - recovers:  tries one step back up after 6 s of headroom; a failed probe doubles
+                        the wait (10 s .. 45 s, no resolution "hunting"), a stable one halves it
+       ========================================================================= */
+    const gov = {
+      warmupUntil: 0,
+      refreshKnown: false,
+      refreshMs: 16.67,
+      samples: [],
+      sampleSpan: 0,
+      winFrames: 0,
+      winAcc: 0,
+      bad: 0,
+      goodMs: 0,
+      capFps: 0,
+      probing: false,
+      probeTs: 0,
+      backoffMs: 10000,
+      noUpUntil: 0
+    };
+
+    function applyDprLevel() {
+      const next = dprLevels[dprLevel];
+      if (next !== currentDpr) {
+        currentDpr = next;
+        renderer.setPixelRatio(currentDpr);
+      }
+    }
+
+    function govReset(ts, warmMs) {
+      gov.warmupUntil = ts + warmMs;
+      gov.winFrames = 0;
+      gov.winAcc = 0;
+      gov.bad = 0;
+    }
+
+    function govStepDown(ts, steps) {
+      let changed = false;
+      for (let s = 0; s < steps; s++) {
+        if (dprLevel < dprLevels.length - 1) {
+          dprLevel++;
+          changed = true;
+        } else if (!gov.capFps && gov.refreshMs < 12.5) {
+          gov.capFps = 60;
+          changed = true;
+          break;
+        } else {
+          break;
+        }
+      }
+      if (!changed) return;
+      applyDprLevel();
+      // failing right after an optimistic probe -> wait longer before the next probe
+      if (gov.probing && ts - gov.probeTs < 7000) gov.backoffMs = Math.min(gov.backoffMs * 2, 45000);
+      gov.probing = false;
+      gov.noUpUntil = ts + gov.backoffMs;
+      gov.goodMs = 0;
+      govReset(ts, 700);
+    }
+
+    function govStepUp(ts) {
+      if (gov.capFps) gov.capFps = 0;
+      else if (dprLevel > 0) {
+        dprLevel--;
+        applyDprLevel();
+      } else {
+        gov.goodMs = 0;
+        return;
+      }
+      gov.probing = true;
+      gov.probeTs = ts;
+      gov.goodMs = 0;
+      govReset(ts, 700);
+    }
+
+    function govSample(frameMs, ts) {
+      if (ts < gov.warmupUntil || frameMs < 0.5 || frameMs > 250) return;
+
+      if (!gov.refreshKnown) {
+        gov.samples.push(frameMs);
+        gov.sampleSpan += frameMs;
+        if (gov.samples.length >= 60 || gov.sampleSpan > 2500) {
+          gov.samples.sort((a, b) => a - b);
+          const p25 = gov.samples[Math.floor(gov.samples.length * 0.25)];
+          // assume at least a 60 Hz panel; a faster one reveals itself through short intervals
+          gov.refreshMs = THREE.MathUtils.clamp(p25, 4.0, 16.67);
+          gov.refreshKnown = true;
+          gov.samples.length = 0;
+        }
+        return;
+      }
+
+      const target = gov.capFps ? 1000 / gov.capFps : gov.refreshMs;
+      gov.winFrames++;
+      gov.winAcc += frameMs;
+      if (gov.winAcc < 1000) return;
+
+      const ratio = gov.winAcc / gov.winFrames / target;
+      gov.winFrames = 0;
+      gov.winAcc = 0;
+
+      if (ratio > 1.35) {
+        gov.bad++;
+        gov.goodMs = 0;
+      } else if (ratio < 1.12) {
+        gov.bad = 0;
+        gov.goodMs += 1000;
+        // an optimistic probe that stayed healthy for 6 s was a success: relax the back-off and
+        // let the climb continue immediately
+        if (gov.probing && ts - gov.probeTs > 6000) {
+          gov.probing = false;
+          gov.backoffMs = Math.max(10000, gov.backoffMs / 2);
+          gov.noUpUntil = 0;
+        }
+      } else {
+        gov.bad = 0;
+      }
+
+      if (gov.bad >= 2) {
+        gov.bad = 0;
+        govStepDown(ts, ratio > 2.2 ? 2 : 1);
+      } else if (gov.goodMs >= 6000 && ts > gov.noUpUntil) {
+        govStepUp(ts);
+      }
+    }
+
+    /* =========================================================================
+       17. SMOOTH ANIMATION LOOP
+       ========================================================================= */
     // Pre-allocated scratch variables to guarantee zero GC lag inside animate()
     const clock = new THREE.Clock();
     const camFollowPos = playerPos.clone();
@@ -5878,57 +6628,72 @@
     const petalDummy = new THREE.Object3D();
     const flameDummy = new THREE.Object3D();
 
-    // Freeze static world matrices once after scene setup to avoid per-frame CPU traversal overhead
-    scene.updateMatrixWorld(true);
-    [groundMesh, pathMesh, plazaMesh, borderRing].forEach((m) => {
-      m.matrixAutoUpdate = false;
-    });
+    let rafId = 0;
+    let lastRenderTs = 0;
+    let nextRenderTs = 0;
+    let resizePending = false;
 
-    // Zero-UI adaptive DPR governor to prevent genuine thermal lag without ever penalizing 60Hz displays
-    let perfFrames = 0;
-    let perfAccumMs = 0;
-    let lastRafTime = performance.now();
-    let perfWarmupUntil = performance.now() + 2500;
+    // Opt-in diagnostics (?debug)
+    let hudEl = null;
+    let hudAcc = 0;
+    let hudFrames = 0;
+    let hudCpu = 0;
+    if (DEBUG) {
+      hudEl = document.createElement('div');
+      hudEl.id = 'perf-hud';
+      document.body.appendChild(hudEl);
+    }
+    function updateHud(frameMs, cpuMs) {
+      hudAcc += frameMs;
+      hudFrames++;
+      hudCpu += cpuMs;
+      if (hudAcc < 500) return;
+      const avg = hudAcc / hudFrames;
+      const info = renderer.info;
+      hudEl.textContent =
+        `FPS ${(1000 / avg).toFixed(0)}  frame ${avg.toFixed(1)} ms  cpu ${(hudCpu / hudFrames).toFixed(1)} ms\n` +
+        `DPR ${currentDpr.toFixed(2)} (L${dprLevel}/${dprLevels.length - 1})  cap ${gov.capFps || 'native'}  ` +
+        `refresh ${(1000 / gov.refreshMs).toFixed(0)} Hz\n` +
+        `calls ${info.render.calls}  tris ${(info.render.triangles / 1000).toFixed(0)}k  ` +
+        `chunks ${visibleChunkCount}/${instanceChunks.length}\n` +
+        `tier ${QUALITY}  msaa ${ctxAttrs && ctxAttrs.antialias ? 'on' : 'off'}  a2c ${USE_A2C ? 'on' : 'off'}\n` +
+        `${batchSummary}`;
+      hudAcc = 0;
+      hudFrames = 0;
+      hudCpu = 0;
+    }
 
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        clock.getDelta();
-        lastRafTime = performance.now();
-        perfWarmupUntil = lastRafTime + 1200;
-        perfFrames = 0;
-        perfAccumMs = 0;
+    function applyResize() {
+      resizePending = false;
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setPixelRatio(currentDpr);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      if (cssRenderer) {
+        cssRenderer.setSize(window.innerWidth, window.innerHeight);
       }
-    });
+    }
 
-    function animate() {
-      requestAnimationFrame(animate);
+    function animate(ts) {
+      rafId = requestAnimationFrame(animate);
       if (document.hidden) return;
 
-      const nowMs = performance.now();
-      const frameMs = nowMs - lastRafTime;
-      lastRafTime = nowMs;
-
-      // Only gently adjust DPR after startup network/font warmup if sustained frame time exceeds 30ms (<33fps),
-      // and recover back to full maxDpr whenever frame times settle below 20ms (safe on 60Hz, 90Hz & 120Hz screens).
-      if (nowMs > perfWarmupUntil && frameMs > 2 && frameMs < 120) {
-        perfFrames++;
-        perfAccumMs += frameMs;
-        if (perfFrames >= 60) {
-          const avgMs = perfAccumMs / perfFrames;
-          let nextDpr = currentDpr;
-          if (avgMs > 30.0 && currentDpr > minDpr) {
-            nextDpr = Math.max(minDpr, +(currentDpr - 0.1).toFixed(2));
-          } else if (avgMs < 20.0 && currentDpr < maxDpr) {
-            nextDpr = Math.min(maxDpr, +(currentDpr + 0.08).toFixed(2));
-          }
-          if (nextDpr !== currentDpr) {
-            currentDpr = nextDpr;
-            renderer.setPixelRatio(currentDpr);
-          }
-          perfFrames = 0;
-          perfAccumMs = 0;
-        }
+      // Optional steady frame cap (only engaged by the governor on >75 Hz screens)
+      if (gov.capFps) {
+        if (ts < nextRenderTs - 1) return;
+        const interval = 1000 / gov.capFps;
+        nextRenderTs = Math.max(nextRenderTs + interval, ts + interval * 0.5);
+      } else {
+        nextRenderTs = ts;
       }
+
+      const cpuStart = DEBUG ? performance.now() : 0;
+      const frameMs = ts - lastRenderTs;
+      lastRenderTs = ts;
+      govSample(frameMs, ts);
+
+      // Window resizes are coalesced into at most one buffer reallocation per frame
+      if (resizePending) applyResize();
 
       const dt = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.elapsedTime;
@@ -6038,6 +6803,9 @@
         character.longHairGroup.rotation.z = Math.cos(elapsed * 1.4) * 0.02;
       }
 
+      // The world is frozen (scene.matrixWorldAutoUpdate = false): only the rig is stepped.
+      character.root.updateMatrixWorld(true);
+
       // --- 4. Ultra-Smooth, Low-Latency Single-Stage Third-Person Camera with Swipe Inertia ---
       if (!isOrbitDragging && (Math.abs(swipeVelYaw) > 0.002 || Math.abs(swipeVelPitch) > 0.002)) {
         targetCamYaw += swipeVelYaw * dt;
@@ -6066,6 +6834,11 @@
         camTarget.z + Math.cos(camYaw) * horiz
       );
       camera.lookAt(camTarget);
+      camera.updateMatrixWorld();
+      camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+
+      // Frustum-cull the spatial instance chunks (tests ~60 spheres, costs microseconds)
+      if (!NO_CULL) cullInstanceChunks(camera);
 
       // --- 5. Animate Instanced Lanterns, Birthday Candles & Swaying Balloons ---
       if (lanternFlameIM) {
@@ -6080,29 +6853,19 @@
         lanternFlameIM.instanceMatrix.needsUpdate = true;
       }
 
-      for (let i = 0; i < candleFlames.length; i++) {
-        const cf = candleFlames[i];
-        const flick = 0.9 + Math.sin(elapsed * 11 + cf.phase) * 0.14;
-        cf.mesh.scale.set(1, flick, 1);
-        cf.mesh.position.y = cf.baseY + (flick - 1) * 0.008;
+      if (candleFlameIM) {
+        for (let i = 0; i < candleFlames.length; i++) {
+          const cf = candleFlames[i];
+          const flick = 0.9 + Math.sin(elapsed * 11 + cf.phase) * 0.14;
+          flameDummy.position.set(cf.wx, cf.wy + (flick - 1) * 0.008, cf.wz);
+          flameDummy.scale.set(cf.r, cf.h * flick, cf.r);
+          flameDummy.updateMatrix();
+          candleFlameIM.setMatrixAt(i, flameDummy.matrix);
+        }
+        candleFlameIM.instanceMatrix.needsUpdate = true;
       }
 
-      for (let c = 0; c < balloonClusters.length; c++) {
-        const cluster = balloonClusters[c];
-        for (let b = 0; b < cluster.length; b++) {
-          const item = cluster[b];
-          const sx = Math.sin(elapsed * 1.15 + item.phase) * 0.065;
-          const sy = Math.cos(elapsed * 1.45 + item.phase) * 0.045;
-          const bx = item.baseX + sx;
-          const by = item.baseY + sy;
-          item.mesh.position.set(bx, by, item.baseZ);
-          item.knot.position.set(bx, by - 0.31, item.baseZ);
-          const lp = item.line.geometry.attributes.position;
-          lp.setXYZ(1, bx * 0.42, by * 0.52, item.baseZ * 0.42);
-          lp.setXYZ(2, bx, by - 0.33, item.baseZ);
-          lp.needsUpdate = true;
-        }
-      }
+      updateBalloons(elapsed);
 
       // --- 6. Animate Gently Drifting Rose Petals ---
       for (let i = 0; i < petalCount; i++) {
@@ -6124,31 +6887,68 @@
 
       renderer.render(scene, camera);
       updateCssPhotoOverlay();
+
+      if (DEBUG) updateHud(frameMs, performance.now() - cpuStart);
     }
 
-    // Handle responsive viewport resizing cleanly
+    // Handle responsive viewport resizing cleanly (coalesced: applied once per frame)
     window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setPixelRatio(currentDpr);
-      renderer.setSize(window.innerWidth, window.innerHeight);
-      if (cssRenderer) {
-        cssRenderer.setSize(window.innerWidth, window.innerHeight);
+      resizePending = true;
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        clock.getDelta();
+        lastRenderTs = performance.now();
+        nextRenderTs = 0;
+        govReset(lastRenderTs, 1200);
+      }
+      if (audioCtx && PAUSE_AUDIO_IN_BACKGROUND) {
+        if (document.hidden) {
+          if (audioCtx.state === 'running') audioCtx.suspend().catch(() => {});
+        } else if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
       }
     });
 
-    // Ensure animation loop starts safely on window load
-    let animStarted = false;
-    function startAnimation() {
-      if (animStarted) return;
-      animStarted = true;
-      animate();
+    function startLoop() {
+      if (rafId) return;
+      clock.getDelta();
+      lastRenderTs = performance.now();
+      govReset(lastRenderTs, 2000); // ignore shader/texture warm-up noise
+      rafId = requestAnimationFrame(animate);
     }
-    if (document.readyState === 'complete') {
-      startAnimation();
-    } else {
-      window.addEventListener('load', startAnimation);
-    }
+
+    // Clean teardown when the page is really going away; pause only when it may come back (bfcache)
+    window.addEventListener('pagehide', (e) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      if (audioCtx && audioCtx.state === 'running') audioCtx.suspend().catch(() => {});
+      if (!e.persisted) {
+        if (musicTimer) clearInterval(musicTimer);
+        if (audioCtx && audioCtx.state !== 'closed') audioCtx.close().catch(() => {});
+        renderer.dispose();
+      }
+    });
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) {
+        startLoop();
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      }
+    });
+
+    // Boot: finalize -> fonts/photo -> pre-warm -> first frame
+    (async function boot() {
+      try {
+        finalizeScene();
+        await settleFonts();
+        await prewarm();
+      } catch (err) {
+        console.warn('Start-up optimisation step failed, continuing normally:', err);
+      }
+      startLoop();
+    })();
   </script>
 </body>
 </html>
